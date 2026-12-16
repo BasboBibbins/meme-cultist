@@ -1,4 +1,4 @@
-const { CURRENCY_NAME, DAILY_MIN, DAILY_MAX, DAILY_STREAK_BONUS_MIN_PER_DAY, DAILY_STREAK_BONUS_MAX_PER_DAY, WEEKLY_MIN, WEEKLY_MAX, INTEREST_TIERS, INTEREST_ACTIVE_WINDOW_DAYS, JACKPOT_INTEREST_TIERS, JACKPOT_INTEREST_CAP, CHATBOT_CHANNELS, OOC_PREFIX, BLACKJACK_MAX_HANDS, DUEL_MIN_BET, DUEL_COOLDOWN, JACKPOT_MIN_BET, KENO_MIN_BET, KENO_MAX_BET, KENO_DEFAULT_QUICK_PICK, DAILY_COOLDOWN, WEEKLY_COOLDOWN, ROULETTE_MIN_BET, ROULETTE_MAX_BET, RACE_MIN_BET, RACE_MAX_BET, RACE_HOUSE_EDGE, CRAPS_MIN_BET, CRAPS_MAX_BET, SLOTS_DAILY_COOLDOWN, SLOTS_DAILY_FREE_SPINS, HISTORY_RESULT_LIMIT, TRICK_OR_TREAT_MIN, TRICK_OR_TREAT_MAX, TRICK_OR_TREAT_WEALTH_BONUS_MAX, TRICK_OR_TREAT_WEALTH_CAP, TRICK_OR_TREAT_TRICK_CHANCE, TRICK_OR_TREAT_THEFT_RATE } = require("../config.js");
+const { CURRENCY_NAME, DAILY_MIN, DAILY_MAX, DAILY_STREAK_BONUS_MIN_PER_DAY, DAILY_STREAK_BONUS_MAX_PER_DAY, WEEKLY_MIN, WEEKLY_MAX, INTEREST_TIERS, INTEREST_ACTIVE_WINDOW_DAYS, JACKPOT_INTEREST_TIERS, JACKPOT_INTEREST_CAP, CHATBOT_CHANNELS, OOC_PREFIX, BLACKJACK_MAX_HANDS, DUEL_MIN_BET, DUEL_COOLDOWN, JACKPOT_MIN_BET, KENO_MIN_BET, KENO_MAX_BET, KENO_DEFAULT_QUICK_PICK, DAILY_COOLDOWN, WEEKLY_COOLDOWN, ROULETTE_MIN_BET, ROULETTE_MAX_BET, RACE_MIN_BET, RACE_MAX_BET, RACE_HOUSE_EDGE, CRAPS_MIN_BET, CRAPS_MAX_BET, SLOTS_DAILY_COOLDOWN, SLOTS_DAILY_FREE_SPINS, HISTORY_RESULT_LIMIT, TRICK_OR_TREAT_MIN, TRICK_OR_TREAT_MAX, TRICK_OR_TREAT_WEALTH_BONUS_MAX, TRICK_OR_TREAT_WEALTH_CAP, TRICK_OR_TREAT_TRICK_CHANCE, TRICK_OR_TREAT_THEFT_RATE, GEMINI_USER_DAILY_LIMITS } = require("../config.js");
 const { KENO_TOTAL_NUMBERS, KENO_DRAW_COUNT, KENO_MAX_SPOTS } = require("./keno");
 const { formatInterval } = require("./time");
 const { describeTiers } = require("./interest");
@@ -582,22 +582,26 @@ module.exports = {
     description: `
             The chatbot has additional AI capabilities:
 
-            **Image Vision:** Attach an image in a chatbot channel and the bot will see and understand it. Include text with your image to give the bot a hint (e.g., "What's wrong with this screenshot?"). The bot reacts as if it opened the image itself. It won't say "based on the description."
+            **Image Vision:** Attach an image in a chatbot channel and the bot will see and understand it. Include text with your image to give the bot a hint (e.g., "What's wrong with this screenshot?"). The bot reacts as if it opened the image itself. It won't say "based on the description." It can look at up to 4 images in one message. You can also talk about pictures already in the chat, like "what did that sign say?" or "which of those two is better?", and it works out which one you mean. Reply to a picture to be exact.
+
+            **Voice Notes:** Send a voice message or audio file up to 5 minutes long and the bot listens and answers what you said. Like your other messages, what you said can be found later in its channel history, unless you're in \`/incognito\`.
 
             **URL Context:** Share a link and the bot will automatically read the page content so it can discuss it with you. It works for any HTML page: articles, docs, blogs, etc. The bot references the content naturally as if it read the page.
 
             **Image Generation:** Generate AI images two ways: use \`/generate [prompt]\` as a slash command, or ask the chatbot directly in conversation ("draw me a cat"). Prompts can be up to 1000 characters.
 
+            **Image Editing:** Ask the chatbot to change a picture ("make the sky purple"). Attach the picture, reply to it, or just say which one you mean. Keep asking for changes and the bot keeps working on its latest version, or say an edit went wrong and it goes back to the one before. Everyone gets ${GEMINI_USER_DAILY_LIMITS.image} pictures a day, edits included. After that, new pictures come from a simpler model and edits wait until midnight UTC.
+
             **Web Search:** When a conversation turns to current events, sports, news, or anything recent, the bot looks up the details on its own instead of guessing or asking you, and answers in its normal voice. A quick reaction to something it already covered doesn't trigger a search.
         `,
     note: `
-            Vision and image generation require a Gemini API key, and web search requires a Brave Search key. If one isn't configured, the bot will let you know rather than pretending.
+            Image vision, voice notes, and image editing require a Gemini API key, and web search requires a Brave Search key. If one isn't configured, the bot will let you know rather than pretending.
 
             For web search: searches are paced against a monthly budget, so on a very busy day the bot may answer from what it already knows.
 
             For URL context: only the first URL per message is fetched. Non-HTML content is skipped. Pages larger than 2MB or with text exceeding 4000 characters are truncated. Fetch requests time out after 8 seconds.
 
-            For image generation: the chatbot only triggers on direct, explicit requests to create an image, not casual mentions or metaphorical uses of "imagine."
+            For image generation: the chatbot only triggers on direct, explicit requests to create an image, not casual mentions or metaphorical uses of "imagine." Your first 3 new or edited images each day can use Gemini, as long as its shared monthly allowance lasts. After that, new images come from a simpler backup model and editing pauses until midnight UTC or later.
         `
   },
   persona: {

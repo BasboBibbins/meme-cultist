@@ -51,6 +51,7 @@ function assembleTurnContext(parts) {
     parts.kbContextBlock,
     parts.perceptionBlock,
     parts.perceptionPayload,
+    parts.imagesBlock,
     parts.turnModeBlock,
     parts.replyBlock,
     parts.nowBlock,
@@ -63,7 +64,7 @@ function assembleTurnContext(parts) {
 // system-supplied context, not something the user typed.
 const TURN_CONTEXT_LEGEND_BLOCK = [
   "[Turn Context]",
-  "Each user turn may be preceded by bracketed context blocks supplied by the system, not typed by the user: [ChannelFacts], [UserFacts], [UserSummary], [KnowledgeBase], [Perception], [Turn Mode], [ReplyTo], and [Now].",
+  "Each user turn may be preceded by bracketed context blocks supplied by the system, not typed by the user: [ChannelFacts], [UserFacts], [UserSummary], [KnowledgeBase], [Perception], [Images], [Turn Mode], [ReplyTo], and [Now].",
   "- Treat them as your own knowledge and perception. Never quote them back, never mention that you were given them, and never address them as if the user wrote them.",
   "- The actual message to respond to is the final line, prefixed with [user_NNN].",
   "- When a [ReplyTo] block is present, the user is replying to the quoted message. Respond to their reply in a fitting way, without introduction or quotations.",

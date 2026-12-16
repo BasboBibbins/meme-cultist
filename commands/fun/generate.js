@@ -6,12 +6,13 @@ const { isChatbotChannel, formatChatbotChannelMentions } = require("../../utils/
 const { buildErrorEmbed, buildInfoEmbed, COLORS } = require("../../utils/embeds");
 
 function parseCloudflareError(err) {
+  const text = String(err?.message ?? err);
   try {
-    const json = JSON.parse(err.message);
-    const raw = json?.errors?.[0]?.message ?? err.message;
+    const json = JSON.parse(text);
+    const raw = json?.errors?.[0]?.message ?? text;
     return raw.replace(/AiError:\s*/gi, "").replace(/\s*\([a-f0-9-]{36}\).*/, "").trim();
   } catch {
-    const match = err.message.match(/AiError: (?!AiError)(.+)/);
+    const match = text.match(/AiError: (?!AiError)(.+)/);
     return match
       ? match[1].replace(/\s*\([a-f0-9-]{36}\).*/, "").trim()
       : "Image generation failed. Please try again later.";
@@ -49,7 +50,7 @@ module.exports = {
     }
 
     try {
-      const { buffer, mimeType } = await generateImage({ prompt });
+      const { buffer, mimeType } = await generateImage({ prompt, userId: interaction.user.id });
       const ext = mimeType?.includes("png") ? "png" : "jpg";
       const fileName = `generated.${ext}`;
       const attachment = new AttachmentBuilder(buffer).setName(fileName);
@@ -61,9 +62,9 @@ module.exports = {
         files: [attachment],
       });
     } catch (err) {
-      logger.error(`[/generate] ${err.message}`);
+      logger.error(`[/generate] ${err?.message ?? err}`);
       await interaction.editReply({
-        embeds: [buildErrorEmbed(interaction.user, interaction.client, parseCloudflareError(err)).setTitle("Error")],
+        embeds: [buildErrorEmbed(interaction.user, interaction.client, err?.userMessage ?? parseCloudflareError(err)).setTitle("Error")],
       });
     }
   }

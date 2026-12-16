@@ -3,6 +3,7 @@ const { OWNER_ID, ADMIN_COMMANDS_OWNER_ONLY, BRAVE_API_KEY } = require("../../co
 const logger = require("../../utils/logger");
 const llm = require("../../utils/llm");
 const webSearchBudget = require("../../utils/webSearchBudget");
+const geminiBudget = require("../../utils/geminiBudget");
 const jobs = require("../../utils/jobs");
 const { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } = require("../../utils/embeds");
 
@@ -38,6 +39,15 @@ function formatWebSearchRow(usage) {
   if (usage.providerRemaining !== null) lines.push(`Brave reports \`${usage.providerRemaining.toLocaleString("en-US")}\` left this month`);
   if (usage.blockedUntil > Date.now()) lines.push(`⛔ Brave has no allowance left, off until <t:${Math.floor(usage.blockedUntil / 1000)}:t>`);
   else if (!usage.allowed) lines.push(`⏸️ paused: ${usage.reason} limit reached`);
+  return lines.join("\n");
+}
+
+function formatGeminiRow(usage) {
+  const lines = [
+    `**Gemini**: month \`$${usage.totalUsed.toFixed(2)}/$${usage.totalCap.toFixed(2)}\` · projected \`$${usage.totalProjected.toFixed(2)}\``,
+    ...usage.categories.map(c => `${c.category}: today \`$${c.dayUsed.toFixed(3)}\` · month \`$${c.monthUsed.toFixed(3)}/$${c.cap.toFixed(2)}\``),
+  ];
+  if (usage.blockedUntil > Date.now()) lines.push(`⛔ Google reported a billing failure, off until <t:${Math.floor(usage.blockedUntil / 1000)}:t>`);
   return lines.join("\n");
 }
 
@@ -112,11 +122,12 @@ module.exports = {
       }
 
       const webSearchRow = BRAVE_API_KEY ? formatWebSearchRow(webSearchBudget.getSearchUsage()) : null;
+      const geminiRow = process.env.GEMINI_API_KEY ? formatGeminiRow(geminiBudget.getUsage()) : null;
       const stats = llm.getCacheStats();
       const variants = Object.entries(stats).sort((a, b) => b[1].calls - a[1].calls);
       if (variants.length === 0) {
         return await interaction.reply({
-          embeds: [buildInfoEmbed(interaction.user, interaction.client, ["No LLM calls recorded yet.", webSearchRow].filter(Boolean).join("\n\n"))],
+          embeds: [buildInfoEmbed(interaction.user, interaction.client, ["No LLM calls recorded yet.", webSearchRow, geminiRow].filter(Boolean).join("\n\n"))],
           flags: MessageFlags.Ephemeral,
         });
       }
@@ -137,6 +148,7 @@ module.exports = {
         `prompt tokens \`${totalPrompt.toLocaleString("en-US")}\` · cost \`$${cost.toFixed(4)}\` · \`$${perCall.toFixed(5)}\`/call`,
         `projected at 1k calls/day: \`$${(perCall * 1000).toFixed(2)}\`/day`,
         ...(webSearchRow ? ["", webSearchRow] : []),
+        ...(geminiRow ? ["", geminiRow] : []),
         "",
         ...variants.map(([variant, entry]) => formatRow(variant, entry)),
       ].join("\n");

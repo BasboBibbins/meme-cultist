@@ -2,7 +2,7 @@ const { AttachmentBuilder } = require("discord.js");
 const { db: usersDb } = require("../database");
 const logger = require("./logger");
 const { getCurrentTopUsers, getAllTimeTopUsers } = require("./bank");
-const { generateImage, embed } = require("./llm");
+const { describeImage, generateImage, embed } = require("./llm");
 const { canGenerateImage } = require("./ratelimiter");
 const { isChatbotChannel, formatChatbotChannelMentions, isNsfwChannel } = require("./channels");
 const kbStore = require("./kb");
@@ -45,6 +45,7 @@ const TOOL_BUDGETS = {
   lookup_kb: 2,
   recall_episode: 2,
   web_search: 2,
+  view_image: 2,
 };
 
 // Read off the config object rather than a destructured constant so the switch
@@ -148,12 +149,13 @@ const TOOLS = [
     function: {
       name: "generate_image",
       description:
-        "Generate a brand-new image from a text prompt and attach it to your reply. " +
-        "CALL THIS TOOL whenever the user explicitly asks you to make, create, generate, draw, paint, render, or design an image/picture/drawing/meme/artwork/poster. " +
+        "Generate a brand-new image from a text prompt, or edit an existing one, and attach it to your reply. " +
+        "CALL THIS TOOL whenever the user explicitly asks you to make, create, generate, draw, paint, render, or design an image/picture/drawing/meme/artwork/poster, " +
+        "or to change, restyle, add to, or remove something from a picture in the conversation (set image to its id). " +
         "This includes requests like: 'draw me a cat', 'make an image of a sunset', 'generate a meme about X', 'can you create a picture of Y?', 'render a dragon'. " +
         "IMPORTANT: You CANNOT create images yourself — you MUST use this tool to produce them. Never claim you generated or attached an image without calling this tool first. " +
         "You MUST call this tool. Never type '[Attached: image file]' or any similar text instead of using the tool. " +
-        "Do NOT call for: metaphorical 'imagine/picture this', discussing existing images, describing visuals, or reacting to images the user already shared.",
+        "Do NOT call for: metaphorical 'imagine/picture this', discussing existing images, describing visuals, or reacting to images the user already shared without asking you to change them.",
       parameters: {
         type: "object",
         properties: {
@@ -161,10 +163,34 @@ const TOOLS = [
             type: "string",
             description:
               "The user's image request, rewritten as a detailed visual description. " +
-              "Include subject, style, setting, composition, and mood."
+              "Include subject, style, setting, composition, and mood. " +
+              "When editing, describe only the change to make and what must stay the same. " +
+              "The editor sees the picture but not the conversation, so spell out what words like 'it' or 'more' refer to."
+          },
+          image: {
+            type: "string",
+            description: "To change an existing picture, its id from the [Images] block. Leave it out to make a brand-new picture."
           }
         },
         required: ["prompt"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "view_image",
+      description:
+        "Look at a picture from the [Images] block again to answer something about it. " +
+        "CALL THIS TOOL when the user talks about a picture you have not looked at yet, or asks for a detail (text, colors, who or what is where) that you were not already told. " +
+        "Do NOT call it for a picture attached to the current message unless the [Perception] block leaves the question open.",
+      parameters: {
+        type: "object",
+        properties: {
+          image: { type: "string", description: "The picture's id from the [Images] block." },
+          question: { type: "string", description: "What you want to know about the picture, as a full question." }
+        },
+        required: ["image", "question"]
       }
     }
   },
@@ -670,6 +696,24 @@ async function handleGetBotInfo(args, message, client) {
   };
 }
 
+function pickImage(tool, id, toolCtx) {
+  const images = toolCtx?.images ?? [];
+  const found = images.find(image => image.id === id);
+  if (found) return found;
+  if (images.length === 0) {
+    return {
+      ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.NOT_FOUND }),
+      error: "There is no recent picture in this conversation. Ask the user to attach one or reply to it.",
+    };
+  }
+  return {
+    ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.INVALID_INPUT }),
+    error: "That is not one of the pictures in this conversation.",
+    retryable: true,
+    guidance: `Call the tool again with one of these ids: ${images.map(image => image.id).join(", ")}. If none is the one they mean, ask the user to reply to the picture.`,
+  };
+}
+
 async function handleGenerateImage(args, message, client, toolCtx) {
   if (!isChatbotChannel(message.channelId, message.channel?.parentId)) {
     const mentions = formatChatbotChannelMentions(client);
@@ -681,6 +725,8 @@ async function handleGenerateImage(args, message, client, toolCtx) {
   if (!args?.prompt) {
     return normalizeToolError("generate_image", "Missing required 'prompt' argument.", { code: TOOL_ERROR_CODES.INVALID_INPUT });
   }
+  const source = args.image ? pickImage("generate_image", args.image, toolCtx) : null;
+  if (source?.error) return source;
   const rateCheck = canGenerateImage(message.author.id);
   if (!rateCheck.allowed) {
     return {
@@ -689,7 +735,7 @@ async function handleGenerateImage(args, message, client, toolCtx) {
     };
   }
   try {
-    const { buffer, mimeType } = await generateImage({ prompt: args.prompt });
+    const { buffer, mimeType } = await generateImage({ prompt: args.prompt, imageUrl: source?.url ?? null, userId: message.author.id });
     if (toolCtx) {
       const ext = mimeType?.includes("png") ? "png" : "jpg";
       toolCtx.pendingAttachments.push(
@@ -698,12 +744,22 @@ async function handleGenerateImage(args, message, client, toolCtx) {
     }
     return {
       success: true,
+      requested_by: message.member?.displayName ?? message.author.username,
       message: "Image generated. It will be attached to your message automatically. Simply reply naturally. Do not describe the image or include any attachment markup."
     };
   } catch (err) {
-    logger.error(`[generate_image] ${err.message}`);
-    return normalizeToolError("generate_image", err);
+    logger.error(`[generate_image] ${err?.message ?? err}`);
+    const failure = normalizeToolError("generate_image", err, { code: err?.toolErrorCode });
+    return err?.userMessage ? { ...failure, error: err.userMessage } : failure;
   }
+}
+
+async function handleViewImage(args, message, client, toolCtx) {
+  const picture = pickImage("view_image", args.image, toolCtx);
+  if (picture.error) return picture;
+  const seen = await describeImage({ imageUrls: [picture.url], userHint: args.question });
+  if (seen.error) return { ...normalizeToolError("view_image", null, { code: seen.error_code }), error: seen.error };
+  return { what_you_see: seen.description };
 }
 
 async function handleSetReminder(args, message, client, toolCtx) {
@@ -1622,6 +1678,7 @@ const TOOL_HANDLERS = {
   get_user_info: handleGetUserInfo,
   get_bot_info: handleGetBotInfo,
   generate_image: handleGenerateImage,
+  view_image: handleViewImage,
   set_reminder: handleSetReminder,
   lookup_kb: handleLookupKb,
   search_history: handleSearchHistory,

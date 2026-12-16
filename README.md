@@ -2,7 +2,7 @@
 
 A Discord bot for the Meme Cult server. Has a full casino economy, an AI chatbot with persistent memory, music playback, and a bunch of fun/image commands.
 
-Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/) for the chatbot and [Google Gemini](https://ai.google.dev/) for image understanding and generation.
+Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/) for the chatbot and [Google Gemini](https://ai.google.dev/) for images, voice notes, and backup chat.
 
 ---
 
@@ -10,8 +10,9 @@ Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/)
 
 ### 🤖 Chatbot
 - AI conversations powered by DeepSeek, with per-channel and per-user persistent memory (rolling summaries + fact extraction)
-- Can see images you share (Gemini vision) and read web pages when you drop a link
-- Generate images via `/generate` or just ask in chat
+- Can see images you share, listen to voice notes, and read web pages when you drop a link
+- Generate images via `/generate` or just ask in chat, then keep editing them in conversation
+- Falls back to Gemini when DeepSeek is down, with all Gemini use held to a monthly budget
 - Streaming responses, bookmarks (📌 a message to pin a fact), and a self-critique pass to catch hallucinations
 - **Personas** — give the bot a custom character with `/persona`
 - **Knowledge base** — store and query channel-specific info with `/kb`
@@ -69,7 +70,7 @@ Copy `.env.example` to `.env` and fill in what you need:
 ```env
 TOKEN=                    # Discord bot token (required)
 OPENAI_API_KEY=           # DeepSeek API key (required for chatbot)
-GEMINI_API_KEY=           # Google Gemini key (image vision + generation)
+GEMINI_API_KEY=           # Google Gemini key (images, voice notes, backup chat)
 YTDLP_COOKIES=            # Path to a cookies.txt for age-restricted YouTube videos (optional)
 GENIUS_API_KEY=           # Genius API for /lyrics (optional)
 GITHUB_TOKEN=             # GitHub token for /feedback issue creation (optional)
@@ -226,6 +227,7 @@ meme-cultist/
 │   └── nsfw/
 ├── utils/
 │   ├── llm/                  # Provider-agnostic LLM router + adapters (DeepSeek, Gemini, Cloudflare)
+│   ├── geminiBudget/         # Monthly Gemini spending caps
 │   ├── jobs/                 # Durable job queue
 │   ├── kb/                   # Knowledge base store + embeddings
 │   ├── messageArchive/       # Chatbot message archive + search

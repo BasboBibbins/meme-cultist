@@ -1,11 +1,11 @@
 // DeepSeek chat completions via the OpenAI SDK v3 compatibility layer.
-// This module owns the single DeepSeek client used across the bot — no other
-// file should construct `new OpenAIApi(...)`. Adapter is retry- and timeout-
+// This module owns the single DeepSeek client used across the bot. Adapter is retry- and timeout-
 // naive; the router wraps it.
 
 const { OpenAIApi, Configuration } = require("openai");
 const { CHATBOT_LOCAL } = require("../../../config.js");
 const logger = require("../../logger");
+const { completeChat } = require("./openaiCompat");
 
 let _client = null;
 let _clientKey = null;
@@ -27,29 +27,7 @@ function getClient() {
 }
 
 async function chat(args) {
-  const client = getClient();
-  const payload = {
-    model: args.model,
-    messages: args.messages || [],
-  };
-  if (args.temperature !== undefined) payload.temperature = args.temperature;
-  if (args.max_tokens !== undefined) payload.max_tokens = args.max_tokens;
-  if (args.tools !== undefined) payload.tools = args.tools;
-  if (args.tool_choice !== undefined) payload.tool_choice = args.tool_choice;
-  if (args.response_format !== undefined) payload.response_format = args.response_format;
-
-  const raw = await client.createChatCompletion(payload);
-  const choice = raw?.data?.choices?.[0];
-  const message = choice?.message || {};
-  return {
-    result: {
-      content: message.content ?? "",
-      tool_calls: message.tool_calls,
-      finish_reason: choice?.finish_reason,
-    },
-    usage: raw?.data?.usage || {},
-    raw,
-  };
+  return completeChat(getClient(), args);
 }
 
 async function* chatStream(args) {

@@ -32,6 +32,11 @@ function openDb() {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_id ON message_chunks(message_id, chunk_index);
         CREATE INDEX IF NOT EXISTS idx_msg_channel ON message_chunks(channel_id);
         CREATE INDEX IF NOT EXISTS idx_msg_channel_time ON message_chunks(channel_id, created_at);
+        CREATE TABLE IF NOT EXISTS voice_transcripts (
+            message_id TEXT PRIMARY KEY,
+            transcript TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
     `);
   try {
     _db.exec(`
@@ -80,6 +85,16 @@ function insertChunk({ channelId, messageId, authorId, content, chunkIndex = 0, 
     }
   }
   return info.changes > 0 ? info.lastInsertRowid : null;
+}
+
+function saveTranscript(messageId, transcript, createdAt) {
+  openDb()
+    .prepare("INSERT OR REPLACE INTO voice_transcripts (message_id, transcript, created_at) VALUES (?, ?, ?)")
+    .run(messageId, transcript, createdAt);
+}
+
+function getTranscript(messageId) {
+  return openDb().prepare("SELECT transcript FROM voice_transcripts WHERE message_id = ?").get(messageId)?.transcript ?? null;
 }
 
 function rangeClause(range, column = "created_at") {
@@ -311,6 +326,7 @@ function prune({ retentionDays = 0, maxRowsPerChannel = 0 } = {}) {
 
   if (retentionDays > 0) {
     const cutoff = Date.now() - retentionDays * 86400000;
+    db.prepare("DELETE FROM voice_transcripts WHERE created_at < ?").run(cutoff);
     const oldIds = db.prepare("SELECT id FROM message_chunks WHERE created_at < ?").all(cutoff).map(r => r.id);
     if (oldIds.length > 0) {
       const placeholders = oldIds.map(() => "?").join(",");
@@ -350,6 +366,8 @@ function prune({ retentionDays = 0, maxRowsPerChannel = 0 } = {}) {
 
 module.exports = {
   insertChunk,
+  saveTranscript,
+  getTranscript,
   searchFTS,
   countFTS,
   getRangeIndex,

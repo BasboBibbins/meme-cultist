@@ -7,16 +7,17 @@ const { Player, GuildQueueEvent, TrackSkipReason, useMainPlayer } = require("dis
 const { YoutubeiExtractor } = require("discord-player-youtubei");
 const { GatewayIntentBits, Events, Client, Collection, InteractionType, Partials, REST, Routes, MessageFlags } = require("discord.js");
 const { initDB, db, applyCommandStatsResets, addNewDBUser } = require("./database");
-const { GUILD_ID, CLIENT_ID, CHATBOT_ENABLED, CHATBOT_LOCAL, BANNED_ROLE, APRIL_FOOLS_MODE, TESTING_ROLE, TESTING_MODE, OWNER_ID, FACTS_INTERVAL, SUMMARY_INTERVAL, OOC_PREFIX, EMBED_JOB_MAX_ATTEMPTS, PROVIDER_PROBE_INTERVAL_MIN, ARCHIVE_COMPACTION_ENABLED } = require("./config.js");
+const { GUILD_ID, CLIENT_ID, CHATBOT_ENABLED, CHATBOT_LOCAL, BANNED_ROLE, APRIL_FOOLS_MODE, TESTING_ROLE, TESTING_MODE, OWNER_ID, FACTS_INTERVAL, SUMMARY_INTERVAL, OOC_PREFIX, EMBED_JOB_MAX_ATTEMPTS, PROVIDER_PROBE_INTERVAL_MIN, ARCHIVE_COMPACTION_ENABLED, PERCEPTION_MAX_IMAGES } = require("./config.js");
 const { trackStart, trackEnd, teardownPanel } = require("./utils/musicPlayer");
 const { welcome, goodbye } = require("./utils/welcome");
 const { interest } = require("./utils/bank");
 const { hauntIfPossessed, registerPrankJobs, restorePossessions } = require("./utils/trickOrTreatPranks");
-const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception } = require("./utils/openai");
+const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception, isArchiveOptedOut } = require("./utils/openai");
 const cacheDiag = require("./utils/cacheDiag");
 const loopLag = require("./utils/loopLag");
 const { summarizeFailure } = require("./utils/toolErrors");
-const { describeImage } = require("./utils/llm");
+const { describeImage, transcribeAudio } = require("./utils/llm");
+const { findAudioAttachment, rememberVoiceNote } = require("./utils/voiceNotes");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
 const { initJackpot, addJackpotInterest } = require("./utils/jackpot");
@@ -94,6 +95,11 @@ const dailyJob = schedule.scheduleJob("0 0 0 * * *", async () => { // 12:00 AM e
     }
   } catch (err) {
     logger.warn(`[MessageArchive] Daily prune failed: ${err.message}`);
+  }
+  try {
+    require("./utils/geminiBudget").pruneOldUserUsage();
+  } catch (err) {
+    logger.warn(`[GeminiBudget] Daily prune failed: ${err.message}`);
   }
 });
 
@@ -797,20 +803,55 @@ if (DELETE_SLASH) {
     // throw would leak the user's chat-turn slot and lock them out.
     try {
       let extraContext = null;
-      const imageAttachment = message.attachments.find(a => a.contentType?.startsWith("image/"));
-      if (imageAttachment) {
+      const displayName = message.member?.displayName || message.author.username;
+      const clip = findAudioAttachment(message);
+      let audioContext = null;
+      if (clip) {
         message.channel.sendTyping().catch(() => {});
-        const displayName = message.member?.displayName || message.author.username;
-        let result;
+        let heard;
         try {
-          result = await describeImage({ imageUrl: imageAttachment.url, userHint: message.content || null });
+          heard = await transcribeAudio({ audioUrl: clip.url, seconds: clip.duration });
+          if (heard.transcript) {
+            const persist = isChatbotChannelResult && !(await isArchiveOptedOut(message.author.id, message.channel.id));
+            rememberVoiceNote(message, heard.transcript, { persist });
+          }
         } catch (err) {
           const { code, reason } = summarizeFailure(err);
-          logger.error(`[Perception] describeImage threw (${code}): ${err.message}`);
-          result = { error: `vision is unavailable right now — ${reason}` };
+          logger.error(`[Perception] transcribeAudio threw (${code}): ${err?.message ?? err}`);
+          heard = { error: reason };
+        }
+        if (heard.error) {
+          audioContext = `[AUDIO UNAVAILABLE: ${displayName} shared audio but you could not hear it]\nReason: ${heard.error}\nTell the user you couldn't hear it and briefly say why, in your own words. Do NOT pretend to have heard it, and do NOT quote error text, status codes, or service names.`;
+        } else {
+          audioContext = `[Audio you just heard from ${displayName}]\n${heard.tone}${heard.transcript ? "" : "\nNobody speaks in it."}`;
+          if (!heard.transcript) {
+            recordPerception(client, message.channel.id, {
+              messageId: message.id,
+              authorId: message.author.id,
+              authorName: displayName,
+              kind: "audio",
+              text: heard.tone,
+              at: message.createdTimestamp,
+            });
+          }
+        }
+      }
+
+      const imageUrls = [...message.attachments.values()].filter(a => a.contentType?.startsWith("image/")).map(a => a.url);
+      if (imageUrls.length > 0) {
+        message.channel.sendTyping().catch(() => {});
+        let result;
+        try {
+          result = await describeImage({ imageUrls: imageUrls.slice(0, PERCEPTION_MAX_IMAGES), userHint: message.content || null });
+        } catch (err) {
+          const { code, reason } = summarizeFailure(err);
+          logger.error(`[Perception] describeImage threw (${code}): ${err?.message ?? err}`);
+          result = { error: `vision is unavailable right now, ${reason}` };
         }
         if (result?.description) {
-          extraContext = `[Image you are currently looking at, shared by ${displayName}]\n${result.description}`;
+          const unseen = (result.skipped || 0) + Math.max(0, imageUrls.length - PERCEPTION_MAX_IMAGES);
+          const label = imageUrls.length > 1 ? "Images you are currently looking at" : "Image you are currently looking at";
+          extraContext = `[${label}, shared by ${displayName}]\n${result.description}${unseen > 0 ? `\nYou could not see ${unseen} more of the pictures they sent. Say so if it matters.` : ""}`;
           recordPerception(client, message.channel.id, {
             messageId: message.id,
             authorId: message.author.id,
@@ -820,7 +861,7 @@ if (DELETE_SLASH) {
             at: message.createdTimestamp,
           });
         } else if (result?.error) {
-          extraContext = `[VISION UNAVAILABLE — ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
+          extraContext = `[VISION UNAVAILABLE: ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
         }
       } else {
         const url = extractFirstUrl(message.content);
@@ -849,6 +890,8 @@ if (DELETE_SLASH) {
           }
         }
       }
+
+      extraContext = [audioContext, extraContext].filter(Boolean).join("\n\n") || null;
 
       if (isChatbotChannelResult && !APRIL_FOOLS_MODE) {
         await handleBotMessage(client, message, null, null, false, extraContext);

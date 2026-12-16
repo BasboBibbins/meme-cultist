@@ -134,6 +134,11 @@ const config = {
   // remain visible on follow-up turns.
   PERCEPTION_CACHE_SIZE: 5,
   PERCEPTION_CACHE_TTL_MS: 3600000,
+  PERCEPTION_MAX_IMAGES: 4,
+  CHANNEL_IMAGES_MAX: 8,
+  CHANNEL_IMAGES_WINDOW_MS: 6 * 60 * 60 * 1000,
+  VOICE_MAX_SECONDS: 300,
+  VOICE_MAX_BYTES: 5 * 1024 * 1024,
 
   // Rate limiting
   MENTION_COOLDOWN: parseInt(process.env.MENTION_COOLDOWN || "60", 10),
@@ -324,6 +329,25 @@ const config = {
   WEB_SEARCH_COST_PER_1K: 5,
   WEB_SEARCH_DB_PATH: process.env.WEB_SEARCH_DB_PATH || "db/web_search.sqlite",
 
+  // Gemini is billed against $10 a month in credits; the last dollar is a cushion for estimation error.
+  GEMINI_BUDGET_TOTAL_USD: parseFloat(process.env.GEMINI_BUDGET_TOTAL_USD || "9"),
+  GEMINI_BUDGET_CAPS_USD: {
+    image: 5.00,
+    video: 1.00,
+    chat: 1.50,
+    perception: 1.00,
+    voice: 0.50,
+  },
+  GEMINI_BUDGET_PACING_FACTOR: 2,
+  GEMINI_USER_DAILY_LIMITS: { image: 6 },
+  GEMINI_BUDGET_DB_PATH: process.env.GEMINI_BUDGET_DB_PATH || "db/gemini_budget.sqlite",
+  GEMINI_VISION_MODEL: process.env.GEMINI_VISION_MODEL || "gemini-3.5-flash-lite",
+  GEMINI_VOICE_MODEL: process.env.GEMINI_VOICE_MODEL || "gemini-3.5-flash-lite",
+  GEMINI_CHAT_MODEL: process.env.GEMINI_CHAT_MODEL || "gemini-3.5-flash-lite",
+  GEMINI_IMAGE_MODEL: process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-lite-image",
+  // Gemini rejects inline requests over 20 MB, and base64 adds a third.
+  GEMINI_MEDIA_MAX_BYTES: 12 * 1024 * 1024,
+
   // Path to a Netscape-format cookie jar passed to yt-dlp as --cookies, which is what
   // gets age-restricted YouTube videos to play. A cookie string will not work; yt-dlp
   // wants a file. Empty means no cookies and age-gated tracks fail with a chat message.
@@ -332,6 +356,11 @@ const config = {
   // LLM provider layer (utils/llm/)
   LLM_DEFAULT_TIMEOUT_MS: parseInt(process.env.LLM_DEFAULT_TIMEOUT_MS || "60000", 10),
   LLM_MAX_RETRIES: parseInt(process.env.LLM_MAX_RETRIES || "3", 10),
+
+  // Gemini answers chat only while DeepSeek is down. FORCE sends every reply to Gemini, for testing.
+  CHAT_FALLBACK_ENABLED: true,
+  CHAT_FALLBACK_FORCE: /^(1|true|yes|on)$/i.test(process.env.CHAT_FALLBACK_FORCE || ""),
+  CHAT_FALLBACK_COOLDOWN_MS: 300000,
 
   // Provider health ring. Disabling makes record() a no-op and
   // isDegraded() always false, so every consumer falls back to prior behaviour.
