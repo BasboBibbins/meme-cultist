@@ -1,4 +1,4 @@
-const { MessageReferenceType, SnowflakeUtil } = require("discord.js");
+const { SnowflakeUtil } = require("discord.js");
 const { OOC_PREFIX, BANNED_ROLE, CHANNEL_IMAGES_MAX, CHANNEL_IMAGES_WINDOW_MS } = require("../config.js");
 const logger = require("./logger");
 const { madeBy, recallPicture } = require("./pictureMemory");
@@ -12,6 +12,7 @@ const PROMPT_CHARS = 160;
 const SEEN_CHARS = 500;
 const RECALL_MAX = 3;
 const RECALL_LISTED_MAX = 4;
+const NEARBY_LISTED_MAX = 4;
 
 function imageId(messageId, index) {
   return `img_${messageId.slice(-ID_DIGITS)}${index > 0 ? `_${index + 1}` : ""}`;
@@ -71,18 +72,6 @@ function isVisible(message, resetPoint) {
     && (!resetPoint || BigInt(message.id) > BigInt(resetPoint));
 }
 
-// Forced past the window because a cached attachment link expires after about a day.
-async function fetchReplied(message, channel, now) {
-  const ref = message.reference;
-  if (!ref?.messageId || ref.type === MessageReferenceType.Forward) return null;
-  const cached = channel.messages.cache.get(ref.messageId);
-  if (cached && now - cached.createdTimestamp <= CHANNEL_IMAGES_WINDOW_MS) return cached;
-  return channel.messages.fetch({ message: ref.messageId, force: true }).catch(err => {
-    logger.warn(`[ChannelImages] Could not fetch the replied-to message: ${err.message}`);
-    return null;
-  });
-}
-
 function recalledMessages(client, channelId, resetPoint, now) {
   const recalled = client.recalledPictures?.get(channelId);
   if (!recalled || now - recalled.at > CHANNEL_IMAGES_WINDOW_MS) return [];
@@ -101,16 +90,18 @@ async function reopenPictures(messageIds, channel, client) {
   return messages.flatMap(m => imagesFrom(m, "recalled", { client, perceptions: [] }));
 }
 
-async function collectImages(message, channel, { client, perceptions = [], now = Date.now() }) {
+// `nearby` holds the messages around the replied-to one, nearest first.
+function collectImages(message, channel, { client, perceptions = [], replied = null, nearby = [], now = Date.now() }) {
   const context = { client, perceptions };
-  const replied = await fetchReplied(message, channel, now);
+  const around = nearby.flatMap(m => imagesFrom(m, "nearby", context)).slice(0, NEARBY_LISTED_MAX);
+  const shown = new Set([message, replied, ...nearby].map(m => m?.id));
   const resetPoint = client.contextResetPoints?.get(channel.id);
   const recent = [...channel.messages.cache.values()]
-    .filter(m => m.id !== message.id && m.id !== replied?.id)
+    .filter(m => !shown.has(m.id))
     .filter(m => now - m.createdTimestamp <= CHANNEL_IMAGES_WINDOW_MS && isVisible(m, resetPoint))
     .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
 
-  const listed = new Set([message, replied, ...recent].map(m => m?.id));
+  const listed = new Set([...shown, ...recent.map(m => m.id)]);
   const recalled = recalledMessages(client, channel.id, resetPoint, now)
     .filter(m => !listed.has(m.id))
     .flatMap(m => imagesFrom(m, "recalled", context))
@@ -120,6 +111,7 @@ async function collectImages(message, channel, { client, perceptions = [], now =
     ...[
       ...imagesFrom(message, "attached", context),
       ...(replied ? imagesFrom(replied, "replied", context) : []),
+      ...around,
       ...recent.flatMap(m => imagesFrom(m, "recent", context)),
     ].slice(0, CHANNEL_IMAGES_MAX - recalled.length),
     ...recalled,
@@ -143,7 +135,7 @@ function contentText(image, listed) {
   return "you have not looked at it yet";
 }
 
-const ROLE_TEXT = { attached: " (attached to the message you are answering)", replied: " (the user is replying to this one)", recalled: " (an older one you just found for them)", recent: "" };
+const ROLE_TEXT = { attached: " (attached to the message you are answering)", replied: " (the user is replying to this one)", nearby: " (posted around the message they are replying to)", recalled: " (an older one you just found for them)", recent: "" };
 
 function buildImagesBlock(images, now = Date.now()) {
   if (images.length === 0) return "";
@@ -164,4 +156,4 @@ function repliedPictureNote(images) {
   return `[The message they are replying to shows ${ids.join(", ")}. "This" and "it" mean that picture, even if a newer version exists, unless they want it undone.]`;
 }
 
-module.exports = { collectImages, reopenPictures, buildImagesBlock, repliedPictureNote };
+module.exports = { isVisible, ageText, collectImages, reopenPictures, buildImagesBlock, repliedPictureNote };

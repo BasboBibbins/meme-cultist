@@ -56,6 +56,7 @@ const messageArchive = require("./messageArchive");
 const { hydrateVoiceNote } = require("./voiceNotes");
 const { madeBy, madePictureText } = require("./pictureMemory");
 const { collectImages, buildImagesBlock, repliedPictureNote } = require("./channelImages");
+const { loadReply, nearestFirst, buildReplyBlock } = require("./replyContext");
 const { isArchivable } = require("./jobs/backfillHandlers");
 const { assembleSystemPrompt, assembleTurnContext, formatAgeBucket, buildChannelContentBlock, TURN_CONTEXT_LEGEND_BLOCK } = require("./openai-system-prompts");
 const { chatWithSchema, parseAndValidate } = require("./schemas");
@@ -2190,8 +2191,10 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
       let kbContextBlock = "";
       let topicBlock = "";
       let turnModeBlock = "";
-      const cueTokens = buildCueTokens(message.content, cueSlice(extraContext));
-      const isReply = message.type === 19;
+      const perceptions = getRecentPerception(client, targetChannel.id);
+      const reply = await loadReply(message, targetChannel, { perceptions });
+      const repliedText = cueSlice(reply?.replied?.content);
+      const cueTokens = buildCueTokens(message.content, cueSlice(extraContext), repliedText);
       const isMentioned = message.mentions.has(client.user);
       const currentSpeaker = message.member.displayName;
 
@@ -2427,20 +2430,6 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         const block = buildMultiUserFactsBlock(message.author.id, participantIds, perUserFacts, nameOf, cueTokens);
         if (block) userFactsBlock = block;
       }
-      // A reply used to replace history entirely, so alternating reply and
-      // non-reply turns swapped between two unrelated payloads and missed the
-      // cache both ways. The quote is turn context now; history is unconditional.
-      if (isReply && message.reference?.messageId) {
-        try {
-          const msgReference = hydrateVoiceNote(await targetChannel.messages.fetch(message.reference.messageId));
-          const target = message.mentions.repliedUser === client.user
-            ? "you"
-            : message.mentions.repliedUser?.displayName ?? "someone";
-          replyBlock = `[ReplyTo target="${target}"]\n${msgReference.content}`;
-        } catch (err) {
-          logger.warn(`[Reply] Failed to fetch referenced message: ${err.message}`);
-        }
-      }
       {
         // getValidMessages already applied the anchored window; re-slicing here
         // would reintroduce the per-turn slide it exists to prevent.
@@ -2450,7 +2439,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         const oldestTimestamp = effectiveHistory.length > 0
           ? effectiveHistory[effectiveHistory.length - 1].createdTimestamp
           : 0;
-        const pastPerception = getRecentPerception(client, targetChannel.id)
+        const pastPerception = perceptions
           .filter(p => p.messageId !== message.id && p.at >= oldestTimestamp)
           .sort((a, b) => a.at - b.at);
         let perceptionCursor = 0;
@@ -2501,9 +2490,13 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
           }
         }
       }
-      images = await collectImages(message, targetChannel, { client, perceptions: getRecentPerception(client, targetChannel.id) });
-      const pictureNote = repliedPictureNote(images);
-      if (replyBlock && pictureNote) replyBlock = `${replyBlock}\n${pictureNote}`;
+      images = collectImages(message, targetChannel, { client, perceptions, replied: reply?.replied, nearby: reply ? nearestFirst(reply) : [] });
+      if (reply) {
+        // validMessages runs newest first.
+        const historyStart = validMessages[validMessages.length - 1]?.id ?? null;
+        const block = buildReplyBlock(reply, { message, botId: client.user.id, images, perceptions, historyStart });
+        replyBlock = [block, repliedPictureNote(images)].filter(Boolean).join("\n");
+      }
       if (extraContext) {
         perceptionBlock = "[Perception Capabilities]\n" +
           "- You have full vision: you can directly see any image a user shares.\n" +
@@ -2519,7 +2512,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
       }
 
       if (KB_PREFLIGHT_ENABLED && message.guild) {
-        const cueText = [message.content, cueSlice(extraContext)].filter(Boolean).join("\n");
+        const cueText = [message.content, cueSlice(extraContext), repliedText].filter(Boolean).join("\n");
         const matches = kbPreflight.findRelevant(message.guild.id, cueText, KB_PREFLIGHT_MAX_ENTRIES);
         if (matches.length > 0) {
           kbContextBlock = kbPreflight.buildKbContextBlock(matches);

@@ -2,7 +2,6 @@ jest.mock("../../utils/logger", () => ({ log: jest.fn(), warn: jest.fn(), error:
 const mockStored = new Map();
 jest.mock("../../utils/messageArchive", () => ({ getPicture: id => mockStored.get(id) ?? null }));
 
-const { MessageReferenceType } = require("discord.js");
 const { BANNED_ROLE, CHANNEL_IMAGES_MAX, CHANNEL_IMAGES_WINDOW_MS } = require("../../config.js");
 const { collectImages, buildImagesBlock, repliedPictureNote } = require("../../utils/channelImages");
 
@@ -11,7 +10,7 @@ const BOT = "bot";
 const id = n => `10000000000000${String(n).padStart(4, "0")}`;
 const img = n => `img_${id(n).slice(-8)}`;
 
-function msg(n, { urls = [], type = "image/png", embeds = [], age = 0, content = "", author = "sam", roles = [], reply = null, snapshots = [] } = {}) {
+function msg(n, { urls = [], type = "image/png", embeds = [], age = 0, content = "", author = "sam", roles = [], snapshots = [] } = {}) {
   return {
     id: id(n),
     content,
@@ -21,30 +20,28 @@ function msg(n, { urls = [], type = "image/png", embeds = [], age = 0, content =
     member: { displayName: author, roles: { cache: new Map(roles.map(r => [r, r])) } },
     attachments: new Map(urls.map((url, i) => [String(i), { url, contentType: type }])),
     messageSnapshots: new Map(snapshots.map((s, i) => [String(i), s])),
-    reference: reply,
   };
 }
 
-function scene(others, { history = [], resetPoint = null, fetch = jest.fn().mockRejectedValue(new Error("Unknown Message")) } = {}) {
-  const channel = { id: "chan", messages: { cache: new Map(others.map(m => [m.id, m])), fetch } };
+function scene(others, { history = [], resetPoint = null } = {}) {
+  const channel = { id: "chan", messages: { cache: new Map(others.map(m => [m.id, m])) } };
   const client = { user: { id: BOT }, toolCallHistory: new Map(history), contextResetPoints: new Map(resetPoint ? [["chan", resetPoint]] : []) };
   return { channel, client };
 }
 
 const collect = (message, others, opts = {}) => {
   const { channel, client } = scene(others, opts);
-  return collectImages(message, channel, { client, perceptions: opts.perceptions, now: NOW });
+  return collectImages(message, channel, { client, perceptions: opts.perceptions, replied: others.find(m => m.id === opts.replied), now: NOW });
 };
 const generated = (args, success = true) => ({
   function: { name: "generate_image", arguments: JSON.stringify(args) },
   result: success ? { success: true, requested_by: "Sam" } : { error: "nope" },
 });
-const reply = n => ({ messageId: id(n), type: MessageReferenceType.Default });
 
 describe("collectImages", () => {
   test("orders own, then replied-to, then the rest newest first", async () => {
     const others = [msg(1, { urls: ["old"], age: 9000 }), msg(2, { urls: ["replied"], age: 8000 }), msg(3, { urls: ["new"], age: 1000 })];
-    const images = await collect(msg(9, { urls: ["own"], reply: reply(2) }), others);
+    const images = await collect(msg(9, { urls: ["own"] }), others, { replied: id(2) });
     expect(images.map(i => i.url)).toEqual(["own", "replied", "new", "old"]);
   });
 
@@ -78,7 +75,7 @@ describe("collectImages", () => {
     const panel = msg(2, { author: BOT, embeds: [{ image: { url: "https://cdn/slots.png?ex=1" } }] });
     const made = msg(3, { author: BOT, embeds: [{ image: { url: "https://cdn/generated.png?ex=1" } }] });
     expect((await collect(msg(9), [panel, made])).map(i => i.id)).toEqual([img(3)]);
-    expect((await collect(msg(9, { reply: reply(2) }), [panel, made])).map(i => i.id)).toEqual([img(2), img(3)]);
+    expect((await collect(msg(9), [panel, made], { replied: id(2) })).map(i => i.id)).toEqual([img(2), img(3)]);
   });
 
   test("linked and forwarded pictures count", async () => {
@@ -87,23 +84,14 @@ describe("collectImages", () => {
     expect((await collect(msg(9), [linked, forwarded])).map(i => i.url).sort()).toEqual(["forwarded", "gif"]);
   });
 
-  test("an old replied-to message is refetched so its link is fresh", async () => {
-    const stale = msg(2, { urls: ["expired"], age: CHANNEL_IMAGES_WINDOW_MS + 1 });
-    const fetch = jest.fn().mockResolvedValue(msg(2, { urls: ["fresh"] }));
-    expect((await collect(msg(9, { reply: reply(2) }), [stale], { fetch })).map(i => i.url)).toEqual(["fresh"]);
-    expect(fetch).toHaveBeenCalledWith({ message: id(2), force: true });
-  });
-
-  test("a deleted reply target leaves the rest, and a forward is never fetched as a reply", async () => {
-    expect((await collect(msg(9, { reply: reply(2) }), [msg(3, { urls: ["recent"] })])).map(i => i.url)).toEqual(["recent"]);
-    const fetch = jest.fn();
-    await collect(msg(9, { reply: { messageId: id(2), type: MessageReferenceType.Forward } }), [], { fetch });
-    expect(fetch).not.toHaveBeenCalled();
+  test("a replied-to picture counts however old it is", async () => {
+    const old = msg(2, { urls: ["old"], age: CHANNEL_IMAGES_WINDOW_MS + 1 });
+    expect((await collect(msg(9), [old], { replied: id(2) })).map(i => i.role)).toEqual(["replied"]);
   });
 
   test("a crowded channel keeps the attached and replied-to pictures", async () => {
     const crowd = Array.from({ length: 12 }, (_, i) => msg(20 + i, { urls: [`c${i}`] }));
-    const images = await collect(msg(99, { urls: ["own"], reply: reply(2) }), [...crowd, msg(2, { urls: ["replied"], age: 9000 })]);
+    const images = await collect(msg(99, { urls: ["own"] }), [...crowd, msg(2, { urls: ["replied"], age: 9000 })], { replied: id(2) });
     expect(images).toHaveLength(CHANNEL_IMAGES_MAX);
     expect(images.slice(0, 2).map(i => i.url)).toEqual(["own", "replied"]);
   });
@@ -111,7 +99,7 @@ describe("collectImages", () => {
 
 describe("buildImagesBlock", () => {
   test("shows the edit chain, who asked, and what has not been seen", async () => {
-    const images = await collect(msg(9, { reply: reply(4) }), [
+    const images = await collect(msg(9), [
       msg(2, { urls: ["cat"], age: 600_000 }),
       msg(3, { urls: ["e1"], author: BOT, age: 300_000 }),
       msg(4, { urls: ["e2"], author: BOT, age: 60_000 }),
@@ -122,6 +110,7 @@ describe("buildImagesBlock", () => {
         [id(3), [generated({ prompt: "broken" }, false), generated({ prompt: "add a hat", image: img(2) })]],
         [id(4), [generated({ prompt: "make the hat red", image: img(3) })]],
       ],
+      replied: id(4),
     });
     expect(buildImagesBlock(images, NOW).split("\n").slice(1)).toEqual([
       `- ${img(4)} (the user is replying to this one): posted by you for Sam 1 min ago, edited from ${img(3)} with "make the hat red"`,
@@ -138,7 +127,7 @@ describe("buildImagesBlock", () => {
 
   test("the reply note names only the replied-to pictures", async () => {
     const others = [msg(2, { urls: ["a", "b"] }), msg(3, { urls: ["c"] })];
-    expect(repliedPictureNote(await collect(msg(9, { reply: reply(2) }), others))).toContain(`shows ${img(2)}, ${img(2)}_2.`);
+    expect(repliedPictureNote(await collect(msg(9), others, { replied: id(2) }))).toContain(`shows ${img(2)}, ${img(2)}_2.`);
     expect(repliedPictureNote(await collect(msg(9), others))).toBe("");
   });
 

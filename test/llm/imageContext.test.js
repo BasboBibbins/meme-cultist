@@ -3,6 +3,7 @@
 const assert = require("assert");
 const { loadDeps } = require("./chatbotBehavior.test.js");
 const { buildImagesBlock, repliedPictureNote } = require("../../utils/channelImages");
+const { buildReplyBlock } = require("../../utils/replyContext");
 
 const LIVE = process.env.LLM_LIVE_EVAL === "1";
 const RUNS = Math.max(1, parseInt(process.env.LLM_EVAL_RUNS || "1", 10));
@@ -70,11 +71,17 @@ const CASES = [
 let passed = 0;
 let failed = 0;
 
+function replyTo({ replyTo: [who, content] }, now) {
+  const author = who === "you" ? { id: "999", username: who, bot: true } : { id: "100", username: who };
+  const replied = { id: "1400000000010000001", author, content, createdTimestamp: now - 10 * MIN };
+  return buildReplyBlock({ replied, before: [], after: [] }, { message: { author: { id: "100", username: "Sam" } }, botId: "999", now });
+}
+
 async function firstPictureCall({ llm, CONVO_MODEL, TOOLS, systemPrompts, turnContext }, testCase) {
   const now = Date.now();
   const images = testCase.images.map(image => ({ ...image, at: now - image.at }));
   const pictureNote = repliedPictureNote(images);
-  const replyBlock = pictureNote ? `[ReplyTo target="${testCase.replyTo[0]}"]\n${testCase.replyTo[1]}\n${pictureNote}` : undefined;
+  const replyBlock = pictureNote ? `${replyTo(testCase, now)}\n${pictureNote}` : undefined;
   const messages = [
     { role: "system", content: systemPrompts.regular },
     ...testCase.history,
