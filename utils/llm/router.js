@@ -28,6 +28,7 @@ const ASSUMED_VIDEO_BYTES_PER_SECOND = 40_000;
 const VIDEO_ESTIMATE_OUTPUT_TOKENS = 600;
 // Half the frames cost a third less on a long video and described it just as well.
 const VIDEO_FPS = { short: 1, long: 0.5 };
+const GIF_LOOK = { fps: 2, seconds: 10, outputTokens: 120 };
 const VIDEO_REFUSALS = {
   user: "they have had you watch their share of videos for today, and it resets at midnight UTC",
   default: "watching videos is resting until its allowance refills",
@@ -268,6 +269,33 @@ async function watchVideo({ video, question = null, userId = null, timeoutMs }) 
   return { description, partial: watchedSeconds(raw?.usageMetadata, fps) >= seconds * 0.98, latency_ms: result.latency_ms };
 }
 
+async function describeGif({ url, mimeType, kind = "gif", question = null }) {
+  if (!gemini.isConfigured()) return { error: "vision is not set up on this bot", error_code: CODES.NOT_CONFIGURED };
+  const media = await fetchMedia(url, { noun: kind, fallbackType: mimeType });
+  if (media.error) return media;
+  if (!/^(image|video)\//.test(media.mimeType)) return { error: "that link is not a picture", error_code: CODES.INVALID_INPUT };
+
+  const model = config.GEMINI_VISION_MODEL;
+  const { fps, seconds, outputTokens } = GIF_LOOK;
+  const hold = geminiBudget.reserve("perception", estimateVideoMicros(model, seconds, fps, outputTokens));
+  if (!hold.allowed) return { error: "vision is resting until its allowance refills", error_code: CODES.GEMINI_BUDGET_EXHAUSTED };
+  let result;
+  try {
+    result = await _run("describeGif", () => gemini.describeGif({ media, kind, question, fps, seconds, model }), {
+      timeoutMs: 20000,
+      retries: 1,
+      provider: "gemini",
+    });
+  } catch (err) {
+    settleFailedGeminiCall(hold.reservation, err);
+    throw err;
+  }
+  const { raw, description } = result.out;
+  settleGeminiCall(hold.reservation, model, { raw });
+  if (!description) return { error: "nothing could be made out", error_code: CODES.EMPTY_RESULT };
+  return { description, latency_ms: result.latency_ms };
+}
+
 function imageError(message, code, userMessage) {
   return Object.assign(new Error(message), { toolErrorCode: code, userMessage });
 }
@@ -420,7 +448,7 @@ async function* chatStream(args) {
 }
 
 module.exports = {
-  chat, chatStream, describeImage, transcribeAudio, watchVideo, generateImage, embed, isChatFallbackActive,
+  chat, chatStream, describeImage, transcribeAudio, watchVideo, describeGif, generateImage, embed, isChatFallbackActive,
   getCacheStats, resetCacheStats,
   getHealth: health.snapshotAll, isDegraded: health.isDegraded, resetHealth: health.reset,
   getBreakerState: () => embedBreaker.snapshot(), resetBreaker: () => embedBreaker.reset(),

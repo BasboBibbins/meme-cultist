@@ -20,6 +20,7 @@ const VOICE_SCHEMA = {
 };
 const VOICE_MAX_OUTPUT_TOKENS = 4000;
 const VIDEO_MAX_OUTPUT_TOKENS = 1500;
+const GIF_MAX_OUTPUT_TOKENS = 400;
 const VIDEO_TYPE_ALIASES = { "video/quicktime": "video/mov", "video/x-m4v": "video/mp4" };
 const AUDIO_TYPE_ALIASES = { "audio/x-wav": "audio/wav", "audio/mp4": "audio/m4a", "audio/x-m4a": "audio/m4a" };
 
@@ -178,6 +179,30 @@ async function watchVideo({ youtubeUrl = null, media = null, start = 0, seconds,
   return { description, raw };
 }
 
+const GIF_PROMPTS = {
+  gif: "This is a GIF someone posted in a chat. In 1 to 3 short sentences: what happens in it from start to end, any caption word for word, who or what it is if you are sure, and the feeling or joke it is used for. If some text is too small to read clearly, say it is there but do not quote it.",
+  sticker: "This is a sticker someone posted in a chat. In 1 or 2 short sentences: what it shows, any text word for word, and the feeling it is used for.",
+  picture: "Describe this image in 2 to 4 sentences. Note subjects, setting, mood, text, and anything unusual.",
+};
+
+// Labeled as an image, a GIF is read as its first frame only. Labeled as a video, all of it is watched.
+async function describeGif({ media, kind, question = null, fps, seconds, model }) {
+  const ai = getClient();
+  if (!ai) throw new Error("GEMINI_API_KEY is not set.");
+
+  const mimeType = media.mimeType === "image/gif" ? "video/gif" : media.mimeType;
+  const part = { inlineData: { mimeType, data: media.base64 } };
+  if (mimeType.startsWith("video/")) part.videoMetadata = { fps, endOffset: `${seconds}s` };
+  const prompt = question ? `${GIF_PROMPTS[kind]} Then answer what was said about it: "${question}"` : GIF_PROMPTS[kind];
+  const raw = await ai.models.generateContent({
+    model,
+    contents: [{ role: "user", parts: [part, { text: prompt }] }],
+    // Small text was misread at anything below high, which costs about four times as much.
+    config: { mediaResolution: question ? "MEDIA_RESOLUTION_HIGH" : "MEDIA_RESOLUTION_LOW", maxOutputTokens: GIF_MAX_OUTPUT_TOKENS },
+  });
+  return { description: raw?.text?.trim() || null, raw };
+}
+
 let _chatClient = null;
 function getChatClient() {
   if (_chatClient) return _chatClient;
@@ -211,4 +236,4 @@ async function chat(args) {
   return out;
 }
 
-module.exports = { describeImage, generateImage, transcribeAudio, watchVideo, chat, toGeminiMessage, isConfigured, getClient };
+module.exports = { describeImage, generateImage, transcribeAudio, watchVideo, describeGif, chat, toGeminiMessage, isConfigured, getClient };

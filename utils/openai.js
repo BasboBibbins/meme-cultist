@@ -1296,7 +1296,7 @@ function getRecentPerception(client, channelId) {
 }
 
 function formatPerceptionLine(entry) {
-  const label = { link: "shared a link", audio: "shared an audio clip", video: "shared a video" }[entry.kind] || "shared an image";
+  const label = { link: "shared a link", audio: "shared an audio clip", video: "shared a video", gif: "reacted with" }[entry.kind] || "shared an image";
   return `[user_${entry.authorId}] ${entry.authorName}: [${label}: ${entry.text}]`;
 }
 
@@ -2509,6 +2509,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
           "- You have full vision: you can directly see any image a user shares.\n" +
           "- You have link-reading ability: you can directly read the content of any URL a user shares.\n" +
           "- You can hear voice notes and audio clips. A user line marked [voice note] is what they said out loud, so answer it as speech and never mention a transcript.\n" +
+          "- You can see GIFs and stickers, including the whole animation.\n" +
           "- You can watch YouTube links, uploaded video clips and direct links to video files, with sound.\n" +
           "- The [Perception] block below represents what you are currently seeing or reading firsthand. Treat it as your own direct sensory input, not as a description prepared for you.\n" +
           "- Never say \"based on the description\", \"from what I can see in the text\", \"according to the summary\", \"I was given a description\", or anything that implies you only have a text representation. Never mention that you cannot truly see or that something was described to you.\n" +

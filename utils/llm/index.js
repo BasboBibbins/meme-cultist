@@ -13,6 +13,7 @@ module.exports = {
   describeImage: router.describeImage,
   transcribeAudio: router.transcribeAudio,
   watchVideo: router.watchVideo,
+  describeGif: router.describeGif,
   generateImage: router.generateImage,
   embed: router.embed,
   getCacheStats: router.getCacheStats,

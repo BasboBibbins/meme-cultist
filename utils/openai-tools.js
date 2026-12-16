@@ -9,6 +9,7 @@ const kbStore = require("./kb");
 const kbPreflight = require("./kb/preflight");
 const messageArchive = require("./messageArchive");
 const { reopenPictures } = require("./channelImages");
+const { describeAtAnySize } = require("./gifs");
 const { onePerMessage, isReopenable } = require("./pictureMemory");
 const { parseVideoLink, watch, partialNote } = require("./videos");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
@@ -780,7 +781,9 @@ async function handleGenerateImage(args, message, client, toolCtx) {
 async function handleViewImage(args, message, client, toolCtx) {
   const picture = pickImage("view_image", args.image, toolCtx);
   if (picture.error) return picture;
-  const seen = await describeImage({ imageUrls: [picture.url], userHint: args.question });
+  const seen = picture.clip
+    ? await describeAtAnySize({ ...picture.clip, kind: "gif" }, args.question)
+    : await describeImage({ imageUrls: [picture.url], userHint: args.question });
   if (seen.error) return { ...normalizeToolError("view_image", null, { code: seen.error_code }), error: seen.error };
   return { what_you_see: seen.description };
 }

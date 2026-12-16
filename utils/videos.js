@@ -1,10 +1,10 @@
 const llm = require("./llm");
 const logger = require("./logger");
 const { CODES } = require("./toolErrors");
+const { freshLink } = require("./discordFiles");
+const { LINKS, TRAILING_MARKUP, isGifSite } = require("./gifs");
 const { VIDEO_MAX_SECONDS } = require("../config.js");
 
-const LINKS = /https?:\/\/[^\s<>"']+/gi;
-const TRAILING_MARKUP = /[)\].,!?*_~|]+$/;
 const VIDEO_ID = /^[\w-]{11}$/;
 const YOUTUBE_HOSTS = new Set(["youtube.com", "youtube-nocookie.com"]);
 const ID_PATHS = new Set(["shorts", "live", "embed", "v"]);
@@ -51,6 +51,7 @@ function parseVideoFile(link) {
   } catch {
     return null;
   }
+  if (isGifSite(url)) return null;
   const mimeType = FILE_TYPES[url.pathname.split(".").pop().toLowerCase()];
   return mimeType ? { fileUrl, mimeType } : null;
 }
@@ -112,7 +113,8 @@ async function lookUpTitle(url) {
 async function watch(video, { question = null, userId = null } = {}) {
   const { missing, name = null } = video.url ? await lookUpTitle(video.url) : {};
   if (missing) return { error: "the video is private or does not exist", error_code: CODES.NOT_FOUND };
-  const seen = await llm.watchVideo({ video, question, userId });
+  const source = video.fileUrl ? { ...video, fileUrl: await freshLink(video.fileUrl) } : video;
+  const seen = await llm.watchVideo({ video: source, question, userId });
   return { ...seen, name };
 }
 

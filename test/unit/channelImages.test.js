@@ -65,6 +65,15 @@ describe("collectImages", () => {
     expect(images.map(i => i.url)).toEqual(["kept"]);
   });
 
+  test("a GIF keeps its whole animation for looking, and a still for editing", async () => {
+    const [upload] = await collect(msg(9, { urls: ["a.gif"], type: "image/gif" }), []);
+    expect(upload).toMatchObject({ url: "a.gif", clip: { url: "a.gif", mimeType: "image/gif" } });
+    const embed = { data: { type: "gifv", url: "https://klipy.com/gifs/cat" }, thumbnail: { proxyURL: "p.gif" }, video: { proxyURL: "p.mp4" } };
+    const [linked] = await collect(msg(9, { embeds: [embed] }), []);
+    expect(linked).toMatchObject({ url: "p.gif", clip: { url: "p.mp4", mimeType: "video/mp4" } });
+    expect(buildImagesBlock([linked], NOW)).toMatch(/: GIF shared by/);
+  });
+
   test("a game panel only counts when it is replied to, but /generate results always do", async () => {
     const panel = msg(2, { author: BOT, embeds: [{ image: { url: "https://cdn/slots.png?ex=1" } }] });
     const made = msg(3, { author: BOT, embeds: [{ image: { url: "https://cdn/generated.png?ex=1" } }] });

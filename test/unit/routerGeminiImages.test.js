@@ -2,7 +2,7 @@ const mockReserve = jest.fn();
 const mockSettle = jest.fn();
 const mockRelease = jest.fn();
 const mockProviderError = jest.fn();
-const mockGemini = { describeImage: jest.fn(), generateImage: jest.fn(), transcribeAudio: jest.fn(), watchVideo: jest.fn(), isConfigured: jest.fn() };
+const mockGemini = { describeImage: jest.fn(), generateImage: jest.fn(), transcribeAudio: jest.fn(), watchVideo: jest.fn(), describeGif: jest.fn(), isConfigured: jest.fn() };
 const mockFlux = jest.fn();
 const mockFetchMedia = jest.fn();
 
@@ -18,6 +18,7 @@ jest.mock("../../utils/llm/adapters/gemini", () => ({
   generateImage: (...a) => mockGemini.generateImage(...a),
   transcribeAudio: (...a) => mockGemini.transcribeAudio(...a),
   watchVideo: (...a) => mockGemini.watchVideo(...a),
+  describeGif: (...a) => mockGemini.describeGif(...a),
   isConfigured: (...a) => mockGemini.isConfigured(...a),
 }));
 jest.mock("../../utils/llm/adapters/cloudflare", () => ({ generateImage: (...a) => mockFlux(...a), embedText: jest.fn() }));
@@ -191,6 +192,24 @@ describe("watchVideo", () => {
     mockFetchMedia.mockResolvedValue({ mimeType: "application/octet-stream", base64: "abc" });
     await router.watchVideo({ video: file });
     expect(mockGemini.watchVideo).toHaveBeenCalledWith(expect.objectContaining({ media: { mimeType: "video/webm", base64: "abc" } }));
+  });
+});
+
+describe("describeGif", () => {
+  const gif = { url: "https://images-ext-1.discordapp.net/external/a.mp4", mimeType: "video/mp4" };
+
+  test("is paid for by vision, not by anyone's daily videos", async () => {
+    mockFetchMedia.mockResolvedValue({ mimeType: "video/mp4", base64: "abc" });
+    mockGemini.describeGif.mockResolvedValue({ description: "a nod", raw: USAGE });
+    expect(await router.describeGif(gif)).toMatchObject({ description: "a nod" });
+    expect(mockReserve).toHaveBeenCalledWith("perception", expect.any(Number));
+    expect(mockSettle).toHaveBeenCalled();
+  });
+
+  test("a page served instead of a picture is never sent to Gemini", async () => {
+    mockFetchMedia.mockResolvedValue({ mimeType: "text/html", base64: "abc" });
+    expect((await router.describeGif(gif)).error).toMatch(/not a picture/);
+    expect(mockReserve).not.toHaveBeenCalled();
   });
 });
 

@@ -2,9 +2,11 @@ const { MessageReferenceType, SnowflakeUtil } = require("discord.js");
 const { OOC_PREFIX, BANNED_ROLE, CHANNEL_IMAGES_MAX, CHANNEL_IMAGES_WINDOW_MS } = require("../config.js");
 const logger = require("./logger");
 const { madeBy, recallPicture } = require("./pictureMemory");
+const { fromEmbed } = require("./gifs");
 
 const GENERATED_FILE = /\/generated\.(png|jpg)(\?|$)/;
 const LINKED_PICTURE_TYPES = new Set(["image", "gifv"]);
+const PICTURE_PERCEPTIONS = new Set(["image", "gif"]);
 const ID_DIGITS = 8;
 const PROMPT_CHARS = 160;
 const SEEN_CHARS = 500;
@@ -18,39 +20,44 @@ function imageId(messageId, index) {
 // Other embeds with pictures are game panels, which only count when someone replies to one.
 function embedPicture(embed, pointedAt) {
   const main = embed.image?.url;
-  if (main && (pointedAt || GENERATED_FILE.test(main))) return main;
-  if (LINKED_PICTURE_TYPES.has(embed.data?.type)) return embed.thumbnail?.proxyURL ?? embed.thumbnail?.url ?? null;
-  return null;
+  if (main && (pointedAt || GENERATED_FILE.test(main))) return { url: main };
+  if (!LINKED_PICTURE_TYPES.has(embed.data?.type)) return null;
+  const url = embed.thumbnail?.proxyURL ?? embed.thumbnail?.url;
+  const media = fromEmbed(embed);
+  return url ? { url, clip: media?.kind === "gif" ? { url: media.url, mimeType: media.mimeType } : null } : null;
 }
 
-function pictureUrls(message, pointedAt = false) {
-  const urls = [];
+// `url` is a still for editing, `clip` is the whole animation for looking.
+function picturesIn(message, pointedAt = false) {
+  const pictures = [];
   for (const part of [message, ...(message.messageSnapshots?.values() ?? [])]) {
     for (const attachment of part.attachments?.values() ?? []) {
-      if (attachment.contentType?.startsWith("image/")) urls.push(attachment.url);
+      const { url, contentType } = attachment;
+      if (contentType?.startsWith("image/")) pictures.push({ url, clip: contentType === "image/gif" ? { url, mimeType: contentType } : null });
     }
     for (const embed of part.embeds ?? []) {
-      const url = embedPicture(embed, pointedAt);
-      if (url) urls.push(url);
+      const picture = embedPicture(embed, pointedAt);
+      if (picture) pictures.push(picture);
     }
   }
-  return urls;
+  return pictures;
 }
 
 function imagesFrom(message, role, { client, perceptions }) {
   const made = message.author?.id === client.user.id ? madeBy(client.toolCallHistory?.get(message.id)) : [];
-  const urls = pictureUrls(message, role === "replied");
-  if (urls.length === 0) return [];
-  const seen = perceptions.find(p => p.kind === "image" && p.messageId === message.id)?.text
+  const pictures = picturesIn(message, role === "replied");
+  if (pictures.length === 0) return [];
+  const seen = perceptions.find(p => PICTURE_PERCEPTIONS.has(p.kind) && p.messageId === message.id)?.text
     ?? recallPicture(message.id)?.slice(0, SEEN_CHARS)
     ?? null;
-  return urls.map((url, index) => ({
+  return pictures.map(({ url, clip }, index) => ({
     id: imageId(message.id, index),
     messageId: message.id,
     url,
+    clip: clip ?? null,
     role,
     at: message.createdTimestamp,
-    position: urls.length > 1 ? `${index + 1} of ${urls.length}` : null,
+    position: pictures.length > 1 ? `${index + 1} of ${pictures.length}` : null,
     mine: message.author?.id === client.user.id,
     owner: message.member?.displayName ?? message.author?.displayName ?? message.author?.username ?? "someone",
     made: made[index] ?? null,
@@ -146,7 +153,7 @@ function buildImagesBlock(images, now = Date.now()) {
       ? `posted by you${image.made?.requestedBy ? ` for ${image.made.requestedBy}` : ""}`
       : `shared by ${image.owner}`;
     const position = image.position ? `, picture ${image.position} in that message` : "";
-    return `- ${image.id}${ROLE_TEXT[image.role]}: ${source} ${ageText(image.at, now)}${position}, ${contentText(image, listed)}`;
+    return `- ${image.id}${ROLE_TEXT[image.role]}: ${image.clip ? "GIF " : ""}${source} ${ageText(image.at, now)}${position}, ${contentText(image, listed)}`;
   });
   return ["[Images] Pictures in this conversation. The ids are for your tools only, so never show one to the user.", ...lines].join("\n");
 }

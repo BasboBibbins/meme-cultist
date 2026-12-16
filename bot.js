@@ -19,6 +19,7 @@ const { summarizeFailure } = require("./utils/toolErrors");
 const { describeImage, transcribeAudio } = require("./utils/llm");
 const { findAudioAttachment, rememberVoiceNote } = require("./utils/voiceNotes");
 const { sharedPictureText, sharedVideoText } = require("./utils/pictureMemory");
+const { findGifs, pictureBehindLink, seeGifs } = require("./utils/gifs");
 const { findVideo, videoBehindLink, watch, videoContext } = require("./utils/videos");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
@@ -840,7 +841,35 @@ if (DELETE_SLASH) {
         }
       }
 
-      const imageUrls = [...message.attachments.values()].filter(a => a.contentType?.startsWith("image/")).map(a => a.url);
+      const ownWords = message.content?.replace(/https?:\/\/\S+/g, "").trim() || null;
+      let gifBlock = null;
+      const lookAtGifs = async (items) => {
+        message.channel.sendTyping().catch(() => {});
+        const { block, summary, toArchive } = await seeGifs(items, { displayName, question: ownWords });
+        if (summary) {
+          recordPerception(client, message.channel.id, {
+            messageId: message.id,
+            authorId: message.author.id,
+            authorName: displayName,
+            kind: "gif",
+            text: summary,
+            at: message.createdTimestamp,
+          });
+        }
+        if (toArchive && isChatbotChannelResult) {
+          archivePicture(message.channel.id, {
+            messageId: message.id,
+            ownerId: message.author.id,
+            content: sharedPictureText(toArchive, message.content),
+            createdAt: message.createdTimestamp,
+          }).catch(err => logger.error(`[Archive] Could not store a shared GIF: ${err.message}`));
+        }
+        return block;
+      };
+      const gifs = await findGifs(message);
+      if (gifs.length > 0) gifBlock = await lookAtGifs(gifs);
+
+      const imageUrls = [...message.attachments.values()].filter(a => a.contentType?.startsWith("image/") && a.contentType !== "image/gif").map(a => a.url);
       if (imageUrls.length > 0) {
         message.channel.sendTyping().catch(() => {});
         let result;
@@ -878,10 +907,9 @@ if (DELETE_SLASH) {
 
       const seeVideo = async (video) => {
         message.channel.sendTyping().catch(() => {});
-        const words = message.content?.replace(/https?:\/\/\S+/g, "").trim() || null;
         let seen;
         try {
-          seen = await watch(video, { question: words, userId: message.author.id });
+          seen = await watch(video, { question: ownWords, userId: message.author.id });
         } catch (err) {
           const { code, reason } = summarizeFailure(err);
           logger.error(`[Perception] watch threw (${code}): ${err?.message ?? err}`);
@@ -911,7 +939,7 @@ if (DELETE_SLASH) {
       const video = findVideo(message);
       let videoBlock = video ? await seeVideo(video) : null;
 
-      if (imageUrls.length === 0 && !videoBlock) {
+      if (imageUrls.length === 0 && !videoBlock && !gifBlock) {
         const url = extractFirstUrl(message.content);
         if (url) {
           message.channel.sendTyping().catch(() => {});
@@ -925,6 +953,8 @@ if (DELETE_SLASH) {
           }
           const embedded = await videoBehindLink(message, page);
           if (embedded) videoBlock = await seeVideo(embedded);
+          const late = embedded || page?.text ? [] : pictureBehindLink(message, page);
+          if (late.length > 0) gifBlock = await lookAtGifs(late);
           if (page?.text) {
             extraContext = `[Webpage you are currently reading: ${page.url}]\n${page.title ? `Title: ${page.title}\n` : ""}${page.text}`;
             recordPerception(client, message.channel.id, {
@@ -935,13 +965,13 @@ if (DELETE_SLASH) {
               text: `${page.title ? `${page.title} — ` : ""}${page.text}`,
               at: message.createdTimestamp,
             });
-          } else if (page?.error && !videoBlock) {
+          } else if (page?.error && !videoBlock && !gifBlock) {
             extraContext = `[LINK UNAVAILABLE — ${page.url} could not be loaded]\nReason: ${page.error}\nTell the user you couldn't open the link and briefly say why, in your own words. Do NOT pretend to have read it, and do NOT quote error text, status codes, or service names.`;
           }
         }
       }
 
-      extraContext = [audioContext, extraContext, videoBlock].filter(Boolean).join("\n\n") || null;
+      extraContext = [audioContext, extraContext, gifBlock, videoBlock].filter(Boolean).join("\n\n") || null;
 
       if (isChatbotChannelResult && !APRIL_FOOLS_MODE) {
         await handleBotMessage(client, message, null, null, false, extraContext);
