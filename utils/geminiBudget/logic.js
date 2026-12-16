@@ -2,6 +2,8 @@ const { dayKey, monthKey, endOfUtcDay, dailyLimit, projectMonth } = require("../
 
 const MICROS_PER_DOLLAR = 1_000_000;
 const AUDIO_TOKENS_PER_SECOND = 32;
+// Measured at low resolution: a fixed share per second for sound, plus one share per frame.
+const VIDEO_TOKENS = { perSecond: 25, perFrame: 66 };
 
 // USD per 1M tokens, at the 2027 rate wherever the price rises on Jan 1 so the cap never under-counts.
 const GEMINI_PRICING = {
@@ -70,6 +72,18 @@ function estimateAudioMicros(model, seconds, outputTokens) {
   return toMicros((audioTokens * (pricing.audioInput ?? pricing.input) + outputTokens * pricing.output) / 1_000_000);
 }
 
+function videoTokensPerSecond(fps) {
+  return VIDEO_TOKENS.perSecond + VIDEO_TOKENS.perFrame * fps;
+}
+
+function estimateVideoMicros(model, seconds, fps, outputTokens) {
+  return estimateTokensMicros(model, Math.ceil(seconds * videoTokensPerSecond(fps)), outputTokens);
+}
+
+function watchedSeconds(usage, fps) {
+  return (usage?.promptTokenCount || 0) / videoTokensPerSecond(fps);
+}
+
 function estimateImageMicros(model, count = 1) {
   const { pricing } = pricingFor(model);
   return toMicros((pricing.perImage || FALLBACK_PRICING.perImage) * count);
@@ -105,6 +119,6 @@ module.exports = {
   GEMINI_PRICING, AUDIO_TOKENS_PER_SECOND,
   dayKey, monthKey, endOfUtcDay, projectMonth,
   toMicros, toDollars, pricingFor, costFromUsage, costFromChatUsage,
-  estimateTokensMicros, estimateAudioMicros, estimateImageMicros,
+  estimateTokensMicros, estimateAudioMicros, estimateImageMicros, estimateVideoMicros, watchedSeconds,
   evaluateSpend, billingExhausted,
 };

@@ -3,6 +3,8 @@ const logger = require("../logger");
 const { isSafeUrl } = require("../ssrf");
 const { CODES, summarizeFailure } = require("../toolErrors");
 
+const DOWNLOAD_TIMEOUT_MS = 20000;
+
 function refusal(error, code, retryable = false) {
   return { error, error_code: code, retryable };
 }
@@ -26,7 +28,7 @@ async function fetchMedia(url, { noun = "image", fallbackType = "image/jpeg", ma
     return refusal(`the ${noun} URL is not allowed: ${check.reason}`, CODES.NOT_PERMITTED);
   }
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
     if (res.url && res.url !== url) {
       const redirect = isSafeUrl(res.url);
       if (!redirect.safe) {

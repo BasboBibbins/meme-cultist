@@ -12,6 +12,7 @@ module.exports = {
   isChatFallbackActive: router.isChatFallbackActive,
   describeImage: router.describeImage,
   transcribeAudio: router.transcribeAudio,
+  watchVideo: router.watchVideo,
   generateImage: router.generateImage,
   embed: router.embed,
   getCacheStats: router.getCacheStats,

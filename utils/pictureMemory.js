@@ -4,6 +4,7 @@ const DESCRIPTION_CHARS = 1000;
 const CAPTION_CHARS = 200;
 const MADE_CHARS = 800;
 const CHANGE_CHARS = 160;
+const VIDEO_LABEL = "Video: ";
 const LABEL = /^Picture(?: made for [^:]*)?: /;
 const CAPTION = / \(posted with the words ".*"\)$/;
 
@@ -25,9 +26,22 @@ function madeBy(calls) {
     .map(c => ({ ...parseArgs(c), requestedBy: c.result.requested_by }));
 }
 
-function sharedPictureText(description, caption) {
+function withCaption(text, caption) {
   const said = tidy(caption, CAPTION_CHARS);
-  return `Picture: ${tidy(description, DESCRIPTION_CHARS)}${said ? ` (posted with the words "${said}")` : ""}`;
+  return said ? `${text} (posted with the words "${said}")` : text;
+}
+
+function sharedPictureText(description, caption) {
+  return withCaption(`Picture: ${tidy(description, DESCRIPTION_CHARS)}`, caption);
+}
+
+// Videos share the picture rows, but a found video is rewatched by its link rather than reopened.
+function sharedVideoText({ name, description }, caption) {
+  return withCaption(`${VIDEO_LABEL}${name ? `${name}. ` : ""}${tidy(description, DESCRIPTION_CHARS)}`, caption);
+}
+
+function isReopenable(row) {
+  return messageArchive.isPictureRow(row) && !row.content.startsWith(VIDEO_LABEL);
 }
 
 function recallPicture(messageId) {
@@ -56,4 +70,4 @@ function onePerMessage(rows) {
   return [...byMessage.values()];
 }
 
-module.exports = { madeBy, sharedPictureText, madePictureText, recallPicture, onePerMessage };
+module.exports = { madeBy, sharedPictureText, sharedVideoText, isReopenable, madePictureText, recallPicture, onePerMessage };

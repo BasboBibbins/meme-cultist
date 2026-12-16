@@ -2,7 +2,7 @@ const mockReserve = jest.fn();
 const mockSettle = jest.fn();
 const mockRelease = jest.fn();
 const mockProviderError = jest.fn();
-const mockGemini = { describeImage: jest.fn(), generateImage: jest.fn(), transcribeAudio: jest.fn(), isConfigured: jest.fn() };
+const mockGemini = { describeImage: jest.fn(), generateImage: jest.fn(), transcribeAudio: jest.fn(), watchVideo: jest.fn(), isConfigured: jest.fn() };
 const mockFlux = jest.fn();
 const mockFetchMedia = jest.fn();
 
@@ -17,6 +17,7 @@ jest.mock("../../utils/llm/adapters/gemini", () => ({
   describeImage: (...a) => mockGemini.describeImage(...a),
   generateImage: (...a) => mockGemini.generateImage(...a),
   transcribeAudio: (...a) => mockGemini.transcribeAudio(...a),
+  watchVideo: (...a) => mockGemini.watchVideo(...a),
   isConfigured: (...a) => mockGemini.isConfigured(...a),
 }));
 jest.mock("../../utils/llm/adapters/cloudflare", () => ({ generateImage: (...a) => mockFlux(...a), embedText: jest.fn() }));
@@ -138,6 +139,58 @@ describe("transcribeAudio", () => {
     mockGemini.transcribeAudio.mockResolvedValue({ transcript: null, tone: null, raw: USAGE });
     expect((await router.transcribeAudio(clip)).error).toBeTruthy();
     expect(mockSettle).toHaveBeenCalled();
+  });
+});
+
+describe("watchVideo", () => {
+  const link = { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", start: 0, short: false };
+  const watched = promptTokenCount => ({ description: "a man sings", raw: { usageMetadata: { promptTokenCount, candidatesTokenCount: 100 } } });
+
+  test("charges the video budget to whoever asked, with fewer frames for a long video", async () => {
+    mockGemini.watchVideo.mockResolvedValue(watched(12391));
+    expect(await router.watchVideo({ video: link, userId: "u1" })).toMatchObject({ description: "a man sings", partial: false });
+    expect(mockReserve).toHaveBeenCalledWith("video", expect.any(Number), { userId: "u1" });
+    expect(mockGemini.watchVideo).toHaveBeenCalledWith(expect.objectContaining({ fps: 0.5, seconds: 600 }));
+    expect(mockSettle).toHaveBeenCalledWith(HOLD, 3967);
+    await router.watchVideo({ video: { ...link, short: true } });
+    expect(mockGemini.watchVideo).toHaveBeenLastCalledWith(expect.objectContaining({ fps: 1 }));
+  });
+
+  test("notices when the video ran past the limit", async () => {
+    mockGemini.watchVideo.mockResolvedValue(watched(34846));
+    expect((await router.watchVideo({ video: link })).partial).toBe(true);
+  });
+
+  test("a refusal says whether it is the person or everyone", async () => {
+    mockReserve.mockReturnValue({ allowed: false, reason: "user" });
+    expect((await router.watchVideo({ video: link })).error).toMatch(/their share/);
+    mockReserve.mockReturnValue({ allowed: false, reason: "daily" });
+    expect((await router.watchVideo({ video: link })).error).toMatch(/resting/);
+    expect(mockGemini.watchVideo).not.toHaveBeenCalled();
+  });
+
+  test("a private video is refunded and explained, not thrown", async () => {
+    mockGemini.watchVideo.mockRejectedValue(Object.assign(new Error("The caller does not have permission"), { status: 403 }));
+    expect(await router.watchVideo({ video: link })).toMatchObject({ error: expect.stringMatching(/private/), error_code: CODES.NOT_FOUND });
+    expect(mockRelease).toHaveBeenCalledWith(HOLD);
+  });
+
+  test("an oversized upload is never reserved", async () => {
+    mockFetchMedia.mockResolvedValue({ error: "the video is too large", error_code: CODES.INVALID_INPUT });
+    expect((await router.watchVideo({ video: { fileUrl: "https://cdn.discordapp.com/a.mp4" } })).error).toMatch(/too large/);
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  test("a link that turns out to be a page is never reserved, and an untyped file keeps its extension's type", async () => {
+    const file = { fileUrl: "https://example.com/a.webm", mimeType: "video/webm" };
+    mockFetchMedia.mockResolvedValue({ mimeType: "text/html", base64: "abc" });
+    expect(await router.watchVideo({ video: file })).toMatchObject({ notVideo: true });
+    expect(mockReserve).not.toHaveBeenCalled();
+
+    mockGemini.watchVideo.mockResolvedValue(watched(500));
+    mockFetchMedia.mockResolvedValue({ mimeType: "application/octet-stream", base64: "abc" });
+    await router.watchVideo({ video: file });
+    expect(mockGemini.watchVideo).toHaveBeenCalledWith(expect.objectContaining({ media: { mimeType: "video/webm", base64: "abc" } }));
   });
 });
 

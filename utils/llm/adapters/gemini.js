@@ -19,6 +19,8 @@ const VOICE_SCHEMA = {
   required: ["transcript", "tone"],
 };
 const VOICE_MAX_OUTPUT_TOKENS = 4000;
+const VIDEO_MAX_OUTPUT_TOKENS = 1500;
+const VIDEO_TYPE_ALIASES = { "video/quicktime": "video/mov", "video/x-m4v": "video/mp4" };
 const AUDIO_TYPE_ALIASES = { "audio/x-wav": "audio/wav", "audio/mp4": "audio/m4a", "audio/x-m4a": "audio/m4a" };
 
 let _client = null;
@@ -147,6 +149,35 @@ async function transcribeAudio({ media, model }) {
   }
 }
 
+function videoPrompt(question) {
+  const report = "Only report what you see and hear in the video itself, even if you recognize it.";
+  if (question) return `Someone shared this video and said: "${question}". Start with one sentence saying what the video is. If they asked something, answer it directly with rough timestamps. Otherwise describe what happens in order, what is said, any text on screen, and the tone, in at most 200 words. ${report}`;
+  return `Describe this video for someone who has not seen it, in at most 200 words: what it is, what happens in order with rough timestamps, what is said (quote the best line), any text on screen, and the tone. ${report}`;
+}
+
+async function watchVideo({ youtubeUrl = null, media = null, start = 0, seconds, fps, question = null, model }) {
+  const ai = getClient();
+  if (!ai) throw new Error("GEMINI_API_KEY is not set.");
+
+  const source = youtubeUrl
+    ? { fileData: { fileUri: youtubeUrl } }
+    : { inlineData: { mimeType: VIDEO_TYPE_ALIASES[media.mimeType] || media.mimeType, data: media.base64 } };
+  const raw = await ai.models.generateContent({
+    model,
+    contents: [{
+      role: "user",
+      parts: [
+        { ...source, videoMetadata: { startOffset: `${start}s`, endOffset: `${start + seconds}s`, fps } },
+        { text: videoPrompt(question) },
+      ],
+    }],
+    config: { mediaResolution: "MEDIA_RESOLUTION_LOW", maxOutputTokens: VIDEO_MAX_OUTPUT_TOKENS },
+  });
+  const description = raw?.text?.trim() || null;
+  if (!description) logger.warn(`[Gemini] watchVideo returned no text (finish=${raw?.candidates?.[0]?.finishReason ?? "none"}, block=${raw?.promptFeedback?.blockReason ?? "none"}).`);
+  return { description, raw };
+}
+
 let _chatClient = null;
 function getChatClient() {
   if (_chatClient) return _chatClient;
@@ -180,4 +211,4 @@ async function chat(args) {
   return out;
 }
 
-module.exports = { describeImage, generateImage, transcribeAudio, chat, toGeminiMessage, isConfigured, getClient };
+module.exports = { describeImage, generateImage, transcribeAudio, watchVideo, chat, toGeminiMessage, isConfigured, getClient };

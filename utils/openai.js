@@ -1251,6 +1251,7 @@ function presentMemberIds(validMessages, message, client) {
 // exactly that much — a fetched page body is up to 4000 chars and the ring
 // would otherwise pin all of it for the entry's lifetime.
 const PERCEPTION_SUMMARY_CHARS = 200;
+const VIDEO_SUMMARY_CHARS = 1000;
 // The model's hidden reasoning counts against this, and a low cap returned nothing at all.
 const CLASSIFIER_MAX_TOKENS = 1024;
 
@@ -1277,7 +1278,7 @@ function recordPerception(client, channelId, entry) {
   const list = client.perceptionCache.get(channelId) || [];
   list.push({
     ...entry,
-    text: entry.text.replace(/\s+/g, " ").trim().slice(0, PERCEPTION_SUMMARY_CHARS),
+    text: entry.text.replace(/\s+/g, " ").trim().slice(0, entry.kind === "video" ? VIDEO_SUMMARY_CHARS : PERCEPTION_SUMMARY_CHARS),
     at: entry.at || now,
   });
   while (list.length > (PERCEPTION_CACHE_SIZE || 5)) list.shift();
@@ -1295,7 +1296,7 @@ function getRecentPerception(client, channelId) {
 }
 
 function formatPerceptionLine(entry) {
-  const label = { link: "shared a link", audio: "shared an audio clip" }[entry.kind] || "shared an image";
+  const label = { link: "shared a link", audio: "shared an audio clip", video: "shared a video" }[entry.kind] || "shared an image";
   return `[user_${entry.authorId}] ${entry.authorName}: [${label}: ${entry.text}]`;
 }
 
@@ -2508,11 +2509,12 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
           "- You have full vision: you can directly see any image a user shares.\n" +
           "- You have link-reading ability: you can directly read the content of any URL a user shares.\n" +
           "- You can hear voice notes and audio clips. A user line marked [voice note] is what they said out loud, so answer it as speech and never mention a transcript.\n" +
+          "- You can watch YouTube links, uploaded video clips and direct links to video files, with sound.\n" +
           "- The [Perception] block below represents what you are currently seeing or reading firsthand. Treat it as your own direct sensory input, not as a description prepared for you.\n" +
           "- Never say \"based on the description\", \"from what I can see in the text\", \"according to the summary\", \"I was given a description\", or anything that implies you only have a text representation. Never mention that you cannot truly see or that something was described to you.\n" +
           "- React to images and linked pages naturally, as if you opened them yourself — comment on visual details, tone, colors, page content, etc., with confidence.\n" +
-          "- Only if the [Perception] block explicitly says VISION UNAVAILABLE, AUDIO UNAVAILABLE or LINK UNAVAILABLE should you admit you couldn't see/hear/read it; in that case, follow the instructions inside that block." +
-          "- If VISION UNAVAILABLE, AUDIO UNAVAILABLE or LINK UNAVAILABLE is mentioned in the [Perception] block, do NOT tell the user WHY it is unavailable.";
+          "- Only if the [Perception] block explicitly says VISION UNAVAILABLE, VIDEO UNAVAILABLE, AUDIO UNAVAILABLE or LINK UNAVAILABLE should you admit you couldn't see/hear/read it; in that case, follow the instructions inside that block." +
+          "- If VISION UNAVAILABLE, VIDEO UNAVAILABLE, AUDIO UNAVAILABLE or LINK UNAVAILABLE is mentioned in the [Perception] block, do NOT tell the user WHY it is unavailable.";
       }
 
       if (KB_PREFLIGHT_ENABLED && message.guild) {

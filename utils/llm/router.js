@@ -16,7 +16,7 @@ const health = require("./health");
 const { embedBreaker, breakerOpenError } = require("./breaker");
 const { classifyToolError, CODES } = require("../toolErrors");
 const geminiBudget = require("../geminiBudget");
-const { toDollars, estimateTokensMicros, estimateImageMicros, estimateAudioMicros, costFromUsage, costFromChatUsage } = require("../geminiBudget/logic");
+const { toDollars, estimateTokensMicros, estimateImageMicros, estimateAudioMicros, estimateVideoMicros, watchedSeconds, costFromUsage, costFromChatUsage } = require("../geminiBudget/logic");
 const { fetchMedia } = require("./media");
 
 const VISION_ESTIMATE_TOKENS = { perImage: 1200, prompt: 800, output: 1500 };
@@ -24,6 +24,14 @@ const IMAGE_ESTIMATE_TOKENS = { input: 2000, output: 1000 };
 const CHAT_ESTIMATE_OUTPUT_TOKENS = 2000;
 // Used only when Discord gives no duration: the slowest bitrate worth planning for.
 const ASSUMED_AUDIO_BYTES_PER_SECOND = 4000;
+const ASSUMED_VIDEO_BYTES_PER_SECOND = 40_000;
+const VIDEO_ESTIMATE_OUTPUT_TOKENS = 600;
+// Half the frames cost a third less on a long video and described it just as well.
+const VIDEO_FPS = { short: 1, long: 0.5 };
+const VIDEO_REFUSALS = {
+  user: "they have had you watch their share of videos for today, and it resets at midnight UTC",
+  default: "watching videos is resting until its allowance refills",
+};
 const OUTAGE_CODES = new Set([
   CODES.TIMEOUT, CODES.NETWORK, CODES.UPSTREAM_UNAVAILABLE, CODES.UPSTREAM_ERROR, CODES.RATE_LIMITED, CODES.QUOTA_EXCEEDED,
 ]);
@@ -226,6 +234,40 @@ async function transcribeAudio({ audioUrl, seconds = null, timeoutMs, retries })
   return { transcript, tone, latency_ms: result.latency_ms };
 }
 
+async function watchVideo({ video, question = null, userId = null, timeoutMs }) {
+  if (!gemini.isConfigured()) return { error: "watching videos is not set up on this bot", error_code: CODES.NOT_CONFIGURED };
+  const media = video.fileUrl ? await fetchMedia(video.fileUrl, { noun: "video", fallbackType: video.mimeType }) : null;
+  if (media?.error) return media;
+  if (media?.mimeType === "application/octet-stream") media.mimeType = video.mimeType;
+  if (media && !media.mimeType.startsWith("video/")) return { error: "that link is not a video file", error_code: CODES.INVALID_INPUT, notVideo: true };
+
+  const model = config.GEMINI_VIDEO_MODEL;
+  const fps = media || video.short ? VIDEO_FPS.short : VIDEO_FPS.long;
+  const seconds = config.VIDEO_MAX_SECONDS;
+  const expected = media ? Math.min(seconds, Buffer.byteLength(media.base64, "base64") / ASSUMED_VIDEO_BYTES_PER_SECOND) : seconds;
+  const hold = geminiBudget.reserve("video", estimateVideoMicros(model, expected, fps, VIDEO_ESTIMATE_OUTPUT_TOKENS), { userId });
+  if (!hold.allowed) return { error: VIDEO_REFUSALS[hold.reason] ?? VIDEO_REFUSALS.default, error_code: CODES.GEMINI_BUDGET_EXHAUSTED };
+
+  let result;
+  try {
+    result = await _run("watchVideo", () => gemini.watchVideo({ youtubeUrl: video.url, media, start: video.start, seconds, fps, question, model }), {
+      timeoutMs: timeoutMs ?? 60000,
+      retries: 0,
+      provider: "gemini",
+    });
+  } catch (err) {
+    settleFailedGeminiCall(hold.reservation, err);
+    const code = classifyToolError(err);
+    logger.error(`[llm] watchVideo failed (${code}): ${err?.message ?? err}`);
+    if ([400, 403, 404].includes(err?.status)) return { error: "the video is private, restricted, or in a format you cannot play", error_code: CODES.NOT_FOUND };
+    return { error: "the video would not load", error_code: code };
+  }
+  const { raw, description } = result.out;
+  settleGeminiCall(hold.reservation, model, { raw });
+  if (!description) return { error: "nothing could be made out in the video", error_code: CODES.EMPTY_RESULT };
+  return { description, partial: watchedSeconds(raw?.usageMetadata, fps) >= seconds * 0.98, latency_ms: result.latency_ms };
+}
+
 function imageError(message, code, userMessage) {
   return Object.assign(new Error(message), { toolErrorCode: code, userMessage });
 }
@@ -378,7 +420,7 @@ async function* chatStream(args) {
 }
 
 module.exports = {
-  chat, chatStream, describeImage, transcribeAudio, generateImage, embed, isChatFallbackActive,
+  chat, chatStream, describeImage, transcribeAudio, watchVideo, generateImage, embed, isChatFallbackActive,
   getCacheStats, resetCacheStats,
   getHealth: health.snapshotAll, isDegraded: health.isDegraded, resetHealth: health.reset,
   getBreakerState: () => embedBreaker.snapshot(), resetBreaker: () => embedBreaker.reset(),

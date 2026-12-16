@@ -9,7 +9,8 @@ const kbStore = require("./kb");
 const kbPreflight = require("./kb/preflight");
 const messageArchive = require("./messageArchive");
 const { reopenPictures } = require("./channelImages");
-const { onePerMessage } = require("./pictureMemory");
+const { onePerMessage, isReopenable } = require("./pictureMemory");
+const { parseVideoLink, watch, partialNote } = require("./videos");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
 const { getDailyShopStock, nextShopResetEpoch, formatPrice } = require("./inventory");
 const explanations = require("./explanations");
@@ -48,6 +49,7 @@ const TOOL_BUDGETS = {
   recall_episode: 2,
   web_search: 2,
   view_image: 2,
+  watch_video: 1,
 };
 
 // Read off the config object rather than a destructured constant so the switch
@@ -193,6 +195,24 @@ const TOOLS = [
           question: { type: "string", description: "What you want to know about the picture, as a full question." }
         },
         required: ["image", "question"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "watch_video",
+      description:
+        "Watch a YouTube video, or a direct link to an mp4, webm, or mov file, to answer something about it. " +
+        "CALL THIS TOOL when the user asks about a moment, quote, or detail you were not already told, or about a video linked earlier that you have not watched. " +
+        "Do NOT call it for a video already covered by the [Perception] block, or for links the user is not asking about.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "The video's link. For YouTube, add &t=SECONDS to start later; you see up to 10 minutes from there." },
+          question: { type: "string", description: "What you want to know about the video, as a full question." }
+        },
+        required: ["url", "question"]
       }
     }
   },
@@ -765,6 +785,14 @@ async function handleViewImage(args, message, client, toolCtx) {
   return { what_you_see: seen.description };
 }
 
+async function handleWatchVideo(args, message) {
+  const video = parseVideoLink(args.url);
+  if (!video) return { ...normalizeToolError("watch_video", null, { code: TOOL_ERROR_CODES.INVALID_INPUT }), error: "Only YouTube links and direct links to a video file can be watched." };
+  const seen = await watch(video, { question: args.question, userId: message.author.id });
+  if (seen.error) return { ...normalizeToolError("watch_video", null, { code: seen.error_code }), error: seen.error };
+  return { video: seen.name ?? undefined, what_you_saw: seen.description, note: partialNote(seen, video) || undefined };
+}
+
 async function handleSetReminder(args, message, client, toolCtx) {
   if (!args?.when || !args?.message) {
     return { error: "Missing required 'when' or 'message' argument." };
@@ -948,7 +976,7 @@ function invalidHistoryArgs(detail) {
 }
 
 async function attachPictures(results, rows, message, client, toolCtx) {
-  const pictureHits = results.filter((_, i) => messageArchive.isPictureRow(rows[i]));
+  const pictureHits = results.filter((_, i) => isReopenable(rows[i]));
   if (pictureHits.length === 0) return;
   const images = await reopenPictures(pictureHits.map(hit => hit.message_id), message.channel, client);
   const known = new Set(toolCtx?.images?.map(image => image.id));
@@ -1698,6 +1726,7 @@ const TOOL_HANDLERS = {
   get_bot_info: handleGetBotInfo,
   generate_image: handleGenerateImage,
   view_image: handleViewImage,
+  watch_video: handleWatchVideo,
   set_reminder: handleSetReminder,
   lookup_kb: handleLookupKb,
   search_history: handleSearchHistory,

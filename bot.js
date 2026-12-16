@@ -18,7 +18,8 @@ const loopLag = require("./utils/loopLag");
 const { summarizeFailure } = require("./utils/toolErrors");
 const { describeImage, transcribeAudio } = require("./utils/llm");
 const { findAudioAttachment, rememberVoiceNote } = require("./utils/voiceNotes");
-const { sharedPictureText } = require("./utils/pictureMemory");
+const { sharedPictureText, sharedVideoText } = require("./utils/pictureMemory");
+const { findVideo, videoBehindLink, watch, videoContext } = require("./utils/videos");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
 const { initJackpot, addJackpotInterest } = require("./utils/jackpot");
@@ -873,7 +874,44 @@ if (DELETE_SLASH) {
         } else if (result?.error) {
           extraContext = `[VISION UNAVAILABLE: ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
         }
-      } else {
+      }
+
+      const seeVideo = async (video) => {
+        message.channel.sendTyping().catch(() => {});
+        const words = message.content?.replace(/https?:\/\/\S+/g, "").trim() || null;
+        let seen;
+        try {
+          seen = await watch(video, { question: words, userId: message.author.id });
+        } catch (err) {
+          const { code, reason } = summarizeFailure(err);
+          logger.error(`[Perception] watch threw (${code}): ${err?.message ?? err}`);
+          seen = { error: reason };
+        }
+        if (seen.notVideo) return null;
+        if (seen.description) {
+          recordPerception(client, message.channel.id, {
+            messageId: message.id,
+            authorId: message.author.id,
+            authorName: displayName,
+            kind: "video",
+            text: `${seen.name ? `${seen.name}. ` : ""}${seen.description}`,
+            at: message.createdTimestamp,
+          });
+          if (isChatbotChannelResult) {
+            archivePicture(message.channel.id, {
+              messageId: message.id,
+              ownerId: message.author.id,
+              content: sharedVideoText(seen, message.content),
+              createdAt: message.createdTimestamp,
+            }).catch(err => logger.error(`[Archive] Could not store a shared video: ${err.message}`));
+          }
+        }
+        return videoContext(seen, video, displayName);
+      };
+      const video = findVideo(message);
+      let videoBlock = video ? await seeVideo(video) : null;
+
+      if (imageUrls.length === 0 && !videoBlock) {
         const url = extractFirstUrl(message.content);
         if (url) {
           message.channel.sendTyping().catch(() => {});
@@ -885,6 +923,8 @@ if (DELETE_SLASH) {
             logger.error(`[Perception] fetchPageText threw (${code}): ${err.message}`);
             page = { url, error: `the page could not be loaded — ${reason}` };
           }
+          const embedded = await videoBehindLink(message, page);
+          if (embedded) videoBlock = await seeVideo(embedded);
           if (page?.text) {
             extraContext = `[Webpage you are currently reading: ${page.url}]\n${page.title ? `Title: ${page.title}\n` : ""}${page.text}`;
             recordPerception(client, message.channel.id, {
@@ -895,13 +935,13 @@ if (DELETE_SLASH) {
               text: `${page.title ? `${page.title} — ` : ""}${page.text}`,
               at: message.createdTimestamp,
             });
-          } else if (page?.error) {
+          } else if (page?.error && !videoBlock) {
             extraContext = `[LINK UNAVAILABLE — ${page.url} could not be loaded]\nReason: ${page.error}\nTell the user you couldn't open the link and briefly say why, in your own words. Do NOT pretend to have read it, and do NOT quote error text, status codes, or service names.`;
           }
         }
       }
 
-      extraContext = [audioContext, extraContext].filter(Boolean).join("\n\n") || null;
+      extraContext = [audioContext, extraContext, videoBlock].filter(Boolean).join("\n\n") || null;
 
       if (isChatbotChannelResult && !APRIL_FOOLS_MODE) {
         await handleBotMessage(client, message, null, null, false, extraContext);

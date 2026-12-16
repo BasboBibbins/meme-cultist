@@ -139,6 +139,7 @@ const config = {
   CHANNEL_IMAGES_WINDOW_MS: 6 * 60 * 60 * 1000,
   VOICE_MAX_SECONDS: 300,
   VOICE_MAX_BYTES: 5 * 1024 * 1024,
+  VIDEO_MAX_SECONDS: 600,
 
   // Rate limiting
   MENTION_COOLDOWN: parseInt(process.env.MENTION_COOLDOWN || "60", 10),
@@ -340,10 +341,11 @@ const config = {
     speech: 0.75,
   },
   GEMINI_BUDGET_PACING_FACTOR: 2,
-  GEMINI_USER_DAILY_LIMITS: { image: 6 },
+  GEMINI_USER_DAILY_LIMITS: { image: 6, video: 5 },
   GEMINI_BUDGET_DB_PATH: process.env.GEMINI_BUDGET_DB_PATH || "db/gemini_budget.sqlite",
   GEMINI_VISION_MODEL: process.env.GEMINI_VISION_MODEL || "gemini-3.5-flash-lite",
   GEMINI_VOICE_MODEL: process.env.GEMINI_VOICE_MODEL || "gemini-3.5-flash-lite",
+  GEMINI_VIDEO_MODEL: process.env.GEMINI_VIDEO_MODEL || "gemini-3.5-flash-lite",
   GEMINI_CHAT_MODEL: process.env.GEMINI_CHAT_MODEL || "gemini-3.5-flash-lite",
   GEMINI_IMAGE_MODEL: process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-lite-image",
   // Gemini rejects inline requests over 20 MB, and base64 adds a third.

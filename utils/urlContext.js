@@ -42,7 +42,7 @@ async function fetchPageText(url, maxChars = 4000) {
     const contentType = res.headers.get("content-type") || "";
     if (!contentType.toLowerCase().includes("text/html")) {
       logger.debug(`[urlContext] non-HTML content-type (${contentType}) for ${url}`);
-      return { url, error: `Unsupported content-type: ${contentType || "unknown"}` };
+      return { url, error: `Unsupported content-type: ${contentType || "unknown"}`, contentType: contentType.split(";")[0].trim().toLowerCase() };
     }
 
     const buf = Buffer.from(await res.arrayBuffer());

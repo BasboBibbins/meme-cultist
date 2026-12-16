@@ -126,6 +126,7 @@ function describeToolFailure(code, toolName) {
 const TOOL_NOUNS = {
   generate_image: "image request",
   view_image: "look at that picture",
+  watch_video: "watch that video",
   web_search: "web search",
   fetch_page: "page lookup",
   lookup_kb: "knowledge base lookup",

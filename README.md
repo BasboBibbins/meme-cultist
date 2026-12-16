@@ -70,7 +70,7 @@ Copy `.env.example` to `.env` and fill in what you need:
 ```env
 TOKEN=                    # Discord bot token (required)
 OPENAI_API_KEY=           # DeepSeek API key (required for chatbot)
-GEMINI_API_KEY=           # Google Gemini key (images, voice notes, backup chat)
+GEMINI_API_KEY=           # Google Gemini key (images, video, voice notes, backup chat)
 YTDLP_COOKIES=            # Path to a cookies.txt for age-restricted YouTube videos (optional)
 GENIUS_API_KEY=           # Genius API for /lyrics (optional)
 GITHUB_TOKEN=             # GitHub token for /feedback issue creation (optional)
