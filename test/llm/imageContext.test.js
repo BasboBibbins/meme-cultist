@@ -13,11 +13,20 @@ const MIN = 60_000;
 const CAT = "img_10000001";
 const HAT = "img_10000002";
 const DOG = "img_10000003";
+const OLD = "img_10000004";
 
 const cat = { id: CAT, role: "recent", at: 10 * MIN, owner: "Sam", seen: "a tabby cat sitting on a grey sofa" };
 const hat = { id: HAT, role: "recent", at: 4 * MIN, mine: true, made: { prompt: "Add a red party hat to the cat. Keep everything else the same.", image: CAT, requestedBy: "Sam" } };
 const dog = { id: DOG, role: "recent", at: MIN, owner: "Alex", seen: "a golden retriever standing next to a wooden sign on a beach" };
 const unseenDog = { ...dog, seen: null };
+const oldCat = { id: OLD, role: "recalled", at: 30 * 24 * 60 * MIN, owner: "Sam", seen: "a black cat asleep in a cardboard box" };
+const hit = (content, extra) => ({
+  results: [{ result_index: 1, message_id: "1400000000010000004", author: "Sam", author_id: "100", from_you: false, content, created_at: "<t:1763300000:R>", ...extra }],
+  total_matches: 1,
+  note: "These are all matches for this query. Do not re-query with variations. Synthesize from these results.",
+});
+const foundCat = hit("Picture: a black cat asleep in a cardboard box (posted with the words \"my idiot\")", { picture_ids: [OLD] });
+const foundCastle = hit("Picture made for Sam: a purple castle floating above the clouds", { author: "you", author_id: "999", from_you: true, picture_ids: [OLD] });
 
 const says = (name, number, text) => ({ role: "user", content: `[user_${number}] ${name}: ${text}` });
 const replies = text => ({ role: "assistant", content: text });
@@ -51,6 +60,11 @@ const CASES = [
   },
   { name: "a missing detail gets a second look at the right picture", images: [dog, hat, cat], history: [...editing, ...alexDog], user: "what does the sign in alex's pic say", views: DOG },
   { name: "a picture nobody looked at gets looked at", images: [unseenDog], history: [], user: "what do you think of the pic alex just posted", views: DOG },
+  { name: "an older picture is found, then changed", images: [dog], history: alexDog, found: foundCat, user: "remember that pic i posted last month of my cat in a box? put a crown on him", edits: OLD },
+  { name: "an older picture is found, not redrawn", images: [hat, cat], history: editing, found: foundCastle, user: "can you find that castle picture you made me a few weeks ago", recalls: true },
+  { name: "a question about an older picture is answered from what was found", images: [], history: [], found: foundCat, user: "what was my cat sleeping in, in that photo i sent ages ago", recalls: true },
+  { name: "a found picture can be changed on the next turn", images: [oldCat], history: [says("Sam", 100, "find that pic of my cat in a box"), replies("found him, out cold in that cardboard box last month.")], user: "lol put a tiny crown on him", edits: OLD },
+  { name: "a current picture needs no search", images: [hat, cat], history: editing, found: foundCat, user: "give the cat a monocle too", edits: HAT, recalls: false },
 ];
 
 let passed = 0;
@@ -66,6 +80,7 @@ async function firstPictureCall({ llm, CONVO_MODEL, TOOLS, systemPrompts, turnCo
     ...testCase.history,
     { role: "user", content: turnContext(testCase.user, { imagesBlock: buildImagesBlock(images, now), replyBlock, speaker: testCase.speaker }) },
   ];
+  let searched = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     const completion = await llm.chat({
       model: CONVO_MODEL, messages, temperature: 0.9, tools: TOOLS, tool_choice: "auto", timeoutMs: 120_000, label: "eval_image_context", fallback: true,
@@ -73,15 +88,18 @@ async function firstPictureCall({ llm, CONVO_MODEL, TOOLS, systemPrompts, turnCo
     const message = completion.raw?.data?.choices?.[0]?.message;
     if (!message) throw new Error("No choice in the model response.");
     const picture = message.tool_calls?.find(c => ["generate_image", "view_image"].includes(c.function.name));
-    if (picture) return { tool: picture.function.name, args: JSON.parse(picture.function.arguments) };
-    if (!message.tool_calls?.length) return { tool: null, text: message.content || "" };
-    messages.push(message, ...message.tool_calls.map(c => ({ role: "tool", tool_call_id: c.id, content: JSON.stringify({ error: "Not available here." }) })));
+    if (picture) return { searched, tool: picture.function.name, args: JSON.parse(picture.function.arguments) };
+    if (!message.tool_calls?.length) return { searched, tool: null, text: message.content || "" };
+    const answer = c => (c.function.name === "search_history" && testCase.found) || { error: "Not available here." };
+    searched = searched || message.tool_calls.some(c => c.function.name === "search_history");
+    messages.push(message, ...message.tool_calls.map(c => ({ role: "tool", tool_call_id: c.id, content: JSON.stringify(answer(c)) })));
   }
-  return { tool: null, text: "" };
+  return { searched, tool: null, text: "" };
 }
 
-function check(testCase, { tool, args, text }) {
+function check(testCase, { searched, tool, args, text }) {
   const got = tool ? `${tool}(${JSON.stringify(args)})` : `reply: ${text.slice(0, 160).replace(/\s+/g, " ")}`;
+  if (testCase.recalls !== undefined) assert.strictEqual(searched, testCase.recalls, `searched the history: ${searched}, got ${got}`);
   if (testCase.views) {
     assert.ok(tool === "view_image" && args.image === testCase.views, `expected a look at ${testCase.views}, got ${got}`);
   } else if (testCase.edits !== undefined) {

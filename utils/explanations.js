@@ -592,6 +592,8 @@ module.exports = {
 
             **Image Editing:** Ask the chatbot to change a picture ("make the sky purple"). Attach the picture, reply to it, or just say which one you mean. Keep asking for changes and the bot keeps working on its latest version, or say an edit went wrong and it goes back to the one before. Everyone gets ${GEMINI_USER_DAILY_LIMITS.image} pictures a day, edits included. After that, new pictures come from a simpler model and edits wait until midnight UTC.
 
+            **Picture Memory:** The bot remembers pictures it has looked at or made, so you can ask about an older one ("find that cat in the party hat from last month") and keep changing it. It remembers what a picture showed, not the picture itself, so a deleted one can't be reopened. Pictures from before January 2027 aren't covered, and nothing is remembered while you're in \`/incognito\`.
+
             **Web Search:** When a conversation turns to current events, sports, news, or anything recent, the bot looks up the details on its own instead of guessing or asking you, and answers in its normal voice. A quick reaction to something it already covered doesn't trigger a search.
         `,
     note: `

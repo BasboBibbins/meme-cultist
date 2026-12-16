@@ -54,6 +54,7 @@ const personas = require("./personas");
 const kbProposals = require("./kbProposals");
 const messageArchive = require("./messageArchive");
 const { hydrateVoiceNote } = require("./voiceNotes");
+const { madeBy, madePictureText } = require("./pictureMemory");
 const { collectImages, buildImagesBlock, repliedPictureNote } = require("./channelImages");
 const { isArchivable } = require("./jobs/backfillHandlers");
 const { assembleSystemPrompt, assembleTurnContext, formatAgeBucket, buildChannelContentBlock, TURN_CONTEXT_LEGEND_BLOCK } = require("./openai-system-prompts");
@@ -121,7 +122,8 @@ function applyCitations(text, citationStore, guildId, channelId) {
   const seenKb = new Set();
   return text.replace(/\[\[cite:(msg|kb):([^\]]+)\]\]/g, (match, type, ref) => {
     if (type === "msg") {
-      const idx = parseInt(ref, 10);
+      const cited = ref.trim();
+      const idx = [...citationStore.msg].find(([, messageId]) => messageId === cited)?.[0] ?? parseInt(cited, 10);
       if (isNaN(idx) || !citationStore.msg.has(idx) || seenMsg.has(idx)) return "";
       seenMsg.add(idx);
       return `([jump](https://discord.com/channels/${guildId}/${channelId}/${citationStore.msg.get(idx)}))`;
@@ -752,6 +754,7 @@ function buildToolBlock({ webSearch }) {
     "- Changing a picture: pass its id as generate_image's image. A follow-up like \"now make it night\" or \"bigger hat\" builds on the latest version, even when the user doesn't reply to it. If your last change came out wrong or they want it undone, change the version it was edited from instead. A request for a different picture leaves image out.",
     "- Stop changing a picture once the user stops asking. Praise, thanks, jokes, questions about it, and new topics need no new picture, and \"it\" in a new topic means that topic. Pictures come from a small daily allowance, so never make one nobody asked for.",
     "- view_image: never guess what a picture shows. Use it when the user brings up a picture you have not looked at, or a detail you were not told.",
+    "- Older pictures: when the user means one the [Images] block does not list (\"that cat from last month\"), find it with search_history, then use the id it returns.",
     "- search_history: call at most once per turn with a single comprehensive query, then synthesize from the results. Do NOT retry with re-phrasings.",
     "- lookup_kb: if a [KnowledgeBase] block is present in this turn, answer from it directly; only call lookup_kb for a topic that block does not cover, or for an entry the block shows as a partial.",
     "- set_directive when a user tells you how to behave from now on, then confirm briefly; remove_directive when they cancel such a rule.",
@@ -3016,6 +3019,15 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         }
         logger.debug(`[ToolCallHistory] Stored ${toolCtx.pendingToolCalls.length} tool call(s) for message(s) ${sentMessageIds.join(", ")}`);
       }
+      const made = madeBy(toolCtx.pendingToolCalls);
+      if (made.length > 0 && sentMessageIds.length > 0) {
+        archivePicture(message.channelId, {
+          messageId: sentMessageIds[sentMessageIds.length - 1],
+          ownerId: message.author.id,
+          authorId: client.user.id,
+          content: madePictureText(made, images),
+        }).catch(err => logger.error(`[Archive] Could not store a made picture: ${err.message}`));
+      }
     } finally {
       typing = false;
     }
@@ -3147,9 +3159,24 @@ async function archiveHistoryMessage(channelId, msg, seenAuthors = new Map()) {
   }));
 }
 
+function enqueueEmbeds(channelId, chunkIds) {
+  require("./jobs").enqueue({
+    kind: "message_embed",
+    payload: { channelId, chunkIds },
+    run_at: Date.now(),
+    max_attempts: EMBED_JOB_MAX_ATTEMPTS,
+  });
+}
+
+// ownerId is whose privacy setting applies: for a picture the bot made, the person who asked for it.
+async function archivePicture(channelId, { messageId, ownerId, authorId = ownerId, content, createdAt = Date.now() }) {
+  if (await isArchiveOptedOut(ownerId, channelId)) return;
+  const id = messageArchive.insertPicture({ channelId, messageId, authorId, content, createdAt });
+  if (id) enqueueEmbeds(channelId, [id]);
+}
+
 async function archiveMessages(channelId, messages) {
   if (!messages || messages.length === 0) return;
-  const jobs = require("./jobs");
   const insertedIds = [];
   const optedOut = new Map();
   for (const msg of messages) {
@@ -3166,12 +3193,7 @@ async function archiveMessages(channelId, messages) {
     if (id) insertedIds.push(id);
   }
   if (insertedIds.length > 0) {
-    jobs.enqueue({
-      kind: "message_embed",
-      payload: { channelId, chunkIds: insertedIds },
-      run_at: Date.now(),
-      max_attempts: EMBED_JOB_MAX_ATTEMPTS,
-    });
+    enqueueEmbeds(channelId, insertedIds);
     logger.log(`[Archive] Inserted ${insertedIds.length} chunks for ${channelId}, enqueued embedding job.`);
   }
 }
@@ -3185,7 +3207,7 @@ const updateChannelContext = updateThreadContext;
 module.exports = {
   handleBotMessage,
   buildToolBlock, buildChatbotChannelBlock, IDENTITY_RULES_BLOCK, DISCORD_FORMATTING_BLOCK, TURN_MODE_AMBIENT, NOW_SEARCH_REMINDER,
-  archiveHistoryMessage, isArchiveOptedOut,
+  archiveHistoryMessage, archivePicture, isArchiveOptedOut, applyCitations,
   updateThreadContext, addNewThreadContext, getThreadContext,
   deleteThreadContext, getValidMessages, summarizeMessages, generateFacts,
   getChannelContext, addChannelContext, deleteChannelContext, updateChannelContext,

@@ -1,11 +1,15 @@
-const { MessageReferenceType } = require("discord.js");
+const { MessageReferenceType, SnowflakeUtil } = require("discord.js");
 const { OOC_PREFIX, BANNED_ROLE, CHANNEL_IMAGES_MAX, CHANNEL_IMAGES_WINDOW_MS } = require("../config.js");
 const logger = require("./logger");
+const { madeBy, recallPicture } = require("./pictureMemory");
 
 const GENERATED_FILE = /\/generated\.(png|jpg)(\?|$)/;
 const LINKED_PICTURE_TYPES = new Set(["image", "gifv"]);
 const ID_DIGITS = 8;
 const PROMPT_CHARS = 160;
+const SEEN_CHARS = 500;
+const RECALL_MAX = 3;
+const RECALL_LISTED_MAX = 4;
 
 function imageId(messageId, index) {
   return `img_${messageId.slice(-ID_DIGITS)}${index > 0 ? `_${index + 1}` : ""}`;
@@ -33,25 +37,16 @@ function pictureUrls(message, pointedAt = false) {
   return urls;
 }
 
-function parseArgs(call) {
-  try {
-    return JSON.parse(call.function.arguments || "{}");
-  } catch {
-    return {};
-  }
-}
-
-function madeBy(calls) {
-  return (calls ?? [])
-    .filter(c => c.function.name === "generate_image" && c.result?.success)
-    .map(c => ({ ...parseArgs(c), requestedBy: c.result.requested_by }));
-}
-
 function imagesFrom(message, role, { client, perceptions }) {
   const made = message.author?.id === client.user.id ? madeBy(client.toolCallHistory?.get(message.id)) : [];
   const urls = pictureUrls(message, role === "replied");
+  if (urls.length === 0) return [];
+  const seen = perceptions.find(p => p.kind === "image" && p.messageId === message.id)?.text
+    ?? recallPicture(message.id)?.slice(0, SEEN_CHARS)
+    ?? null;
   return urls.map((url, index) => ({
     id: imageId(message.id, index),
+    messageId: message.id,
     url,
     role,
     at: message.createdTimestamp,
@@ -59,7 +54,7 @@ function imagesFrom(message, role, { client, perceptions }) {
     mine: message.author?.id === client.user.id,
     owner: message.member?.displayName ?? message.author?.displayName ?? message.author?.username ?? "someone",
     made: made[index] ?? null,
-    seen: perceptions.find(p => p.kind === "image" && p.messageId === message.id)?.text ?? null,
+    seen,
   }));
 }
 
@@ -81,6 +76,24 @@ async function fetchReplied(message, channel, now) {
   });
 }
 
+function recalledMessages(client, channelId, resetPoint, now) {
+  const recalled = client.recalledPictures?.get(channelId);
+  if (!recalled || now - recalled.at > CHANNEL_IMAGES_WINDOW_MS) return [];
+  return resetPoint && recalled.at < SnowflakeUtil.timestampFrom(resetPoint) ? [] : recalled.messages;
+}
+
+// Kept for the turns after the search, when "put a hat on it" means a picture far older than the window.
+async function reopenPictures(messageIds, channel, client) {
+  const fetched = await Promise.all(messageIds.slice(0, RECALL_MAX).map(id =>
+    channel.messages.fetch({ message: id, force: true }).catch(err => {
+      logger.warn(`[ChannelImages] Could not reopen the picture in ${id}: ${err.message}`);
+      return null;
+    })));
+  const messages = fetched.filter(Boolean);
+  if (messages.length > 0) client.recalledPictures?.set(channel.id, { at: Date.now(), messages });
+  return messages.flatMap(m => imagesFrom(m, "recalled", { client, perceptions: [] }));
+}
+
 async function collectImages(message, channel, { client, perceptions = [], now = Date.now() }) {
   const context = { client, perceptions };
   const replied = await fetchReplied(message, channel, now);
@@ -90,11 +103,20 @@ async function collectImages(message, channel, { client, perceptions = [], now =
     .filter(m => now - m.createdTimestamp <= CHANNEL_IMAGES_WINDOW_MS && isVisible(m, resetPoint))
     .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
 
+  const listed = new Set([message, replied, ...recent].map(m => m?.id));
+  const recalled = recalledMessages(client, channel.id, resetPoint, now)
+    .filter(m => !listed.has(m.id))
+    .flatMap(m => imagesFrom(m, "recalled", context))
+    .slice(0, RECALL_LISTED_MAX);
+
   return [
-    ...imagesFrom(message, "attached", context),
-    ...(replied ? imagesFrom(replied, "replied", context) : []),
-    ...recent.flatMap(m => imagesFrom(m, "recent", context)),
-  ].slice(0, CHANNEL_IMAGES_MAX);
+    ...[
+      ...imagesFrom(message, "attached", context),
+      ...(replied ? imagesFrom(replied, "replied", context) : []),
+      ...recent.flatMap(m => imagesFrom(m, "recent", context)),
+    ].slice(0, CHANNEL_IMAGES_MAX - recalled.length),
+    ...recalled,
+  ];
 }
 
 function ageText(at, now) {
@@ -114,7 +136,7 @@ function contentText(image, listed) {
   return "you have not looked at it yet";
 }
 
-const ROLE_TEXT = { attached: " (attached to the message you are answering)", replied: " (the user is replying to this one)", recent: "" };
+const ROLE_TEXT = { attached: " (attached to the message you are answering)", replied: " (the user is replying to this one)", recalled: " (an older one you just found for them)", recent: "" };
 
 function buildImagesBlock(images, now = Date.now()) {
   if (images.length === 0) return "";
@@ -135,4 +157,4 @@ function repliedPictureNote(images) {
   return `[The message they are replying to shows ${ids.join(", ")}. "This" and "it" mean that picture, even if a newer version exists, unless they want it undone.]`;
 }
 
-module.exports = { collectImages, buildImagesBlock, repliedPictureNote };
+module.exports = { collectImages, reopenPictures, buildImagesBlock, repliedPictureNote };

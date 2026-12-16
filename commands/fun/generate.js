@@ -3,6 +3,8 @@ const logger = require("../../utils/logger");
 const { generateImage } = require("../../utils/llm");
 const { canGenerateImage } = require("../../utils/ratelimiter");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("../../utils/channels");
+const { archivePicture } = require("../../utils/openai");
+const { madePictureText } = require("../../utils/pictureMemory");
 const { buildErrorEmbed, buildInfoEmbed, COLORS } = require("../../utils/embeds");
 
 function parseCloudflareError(err) {
@@ -55,12 +57,18 @@ module.exports = {
       const fileName = `generated.${ext}`;
       const attachment = new AttachmentBuilder(buffer).setName(fileName);
 
-      await interaction.editReply({
+      const sent = await interaction.editReply({
         embeds: [buildInfoEmbed(interaction.user, interaction.client, prompt)
           .setAuthor({ name: `Requested by ${interaction.user.displayName}`, iconURL: interaction.user.displayAvatarURL({ dynamic: true }) })
           .setImage(`attachment://${fileName}`)],
         files: [attachment],
       });
+      archivePicture(interaction.channelId, {
+        messageId: sent.id,
+        ownerId: interaction.user.id,
+        authorId: interaction.client.user.id,
+        content: madePictureText([{ prompt, requestedBy: interaction.user.displayName }]),
+      }).catch(err => logger.error(`[Archive] Could not store a made picture: ${err.message}`));
     } catch (err) {
       logger.error(`[/generate] ${err?.message ?? err}`);
       await interaction.editReply({

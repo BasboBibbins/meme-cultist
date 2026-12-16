@@ -12,12 +12,13 @@ const { trackStart, trackEnd, teardownPanel } = require("./utils/musicPlayer");
 const { welcome, goodbye } = require("./utils/welcome");
 const { interest } = require("./utils/bank");
 const { hauntIfPossessed, registerPrankJobs, restorePossessions } = require("./utils/trickOrTreatPranks");
-const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception, isArchiveOptedOut } = require("./utils/openai");
+const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception, archivePicture, isArchiveOptedOut } = require("./utils/openai");
 const cacheDiag = require("./utils/cacheDiag");
 const loopLag = require("./utils/loopLag");
 const { summarizeFailure } = require("./utils/toolErrors");
 const { describeImage, transcribeAudio } = require("./utils/llm");
 const { findAudioAttachment, rememberVoiceNote } = require("./utils/voiceNotes");
+const { sharedPictureText } = require("./utils/pictureMemory");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
 const { initJackpot, addJackpotInterest } = require("./utils/jackpot");
@@ -117,6 +118,7 @@ client.pokerTables = new Map();
 client.immediateFactsDebounce = new Map();
 client.toolCallHistory = new Map();
 client.perceptionCache = new Map();
+client.recalledPictures = new Map();
 client.possessed = new Map();
 
 if (!fs.existsSync("./db/users.sqlite")) {
@@ -860,6 +862,14 @@ if (DELETE_SLASH) {
             text: result.description,
             at: message.createdTimestamp,
           });
+          if (isChatbotChannelResult) {
+            archivePicture(message.channel.id, {
+              messageId: message.id,
+              ownerId: message.author.id,
+              content: sharedPictureText(result.description, message.content),
+              createdAt: message.createdTimestamp,
+            }).catch(err => logger.error(`[Archive] Could not store a shared picture: ${err.message}`));
+          }
         } else if (result?.error) {
           extraContext = `[VISION UNAVAILABLE: ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
         }

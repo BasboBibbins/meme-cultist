@@ -19,6 +19,7 @@ jest.mock("../../utils/logger", () => ({
 }));
 jest.mock("../../utils/messageArchive", () => ({
   searchFTS: (...a) => mockSearchHistory(...a),
+  isPictureRow: () => false,
   searchSemantic: jest.fn(() => []),
   searchSemanticFull: jest.fn(() => []),
 }));

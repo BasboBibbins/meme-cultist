@@ -1,4 +1,6 @@
 jest.mock("../../utils/logger", () => ({ log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+const mockStored = new Map();
+jest.mock("../../utils/messageArchive", () => ({ getPicture: id => mockStored.get(id) ?? null }));
 
 const { MessageReferenceType } = require("discord.js");
 const { BANNED_ROLE, CHANNEL_IMAGES_MAX, CHANNEL_IMAGES_WINDOW_MS } = require("../../config.js");

@@ -8,6 +8,8 @@ const { isChatbotChannel, formatChatbotChannelMentions, isNsfwChannel } = requir
 const kbStore = require("./kb");
 const kbPreflight = require("./kb/preflight");
 const messageArchive = require("./messageArchive");
+const { reopenPictures } = require("./channelImages");
+const { onePerMessage } = require("./pictureMemory");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
 const { getDailyShopStock, nextShopResetEpoch, formatPrice } = require("./inventory");
 const explanations = require("./explanations");
@@ -292,6 +294,7 @@ const TOOLS = [
       description:
         "Keyword + semantic search of this channel's full past message history, optionally limited to a time period. " +
         "Call AT MOST ONCE per turn with a single, comprehensive call. If results are empty or thin, synthesize from what is returned. Do NOT retry with re-phrasings. " +
+        "It also finds older pictures, shared by people or made by you, by what they show. A hit with picture_ids can be passed to view_image or generate_image; cite it so the user can open it. " +
         "Hits with from_you: true are your own earlier replies, not something a user said. " +
         "For time questions, compute after/before as ISO dates from the [Now] block (before is exclusive): " +
         "'last week' = the previous Monday to Sunday, 'recently' = the last 7 days, 'in 2025' = after 2025-01-01, before 2026-01-01. " +
@@ -703,14 +706,14 @@ function pickImage(tool, id, toolCtx) {
   if (images.length === 0) {
     return {
       ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.NOT_FOUND }),
-      error: "There is no recent picture in this conversation. Ask the user to attach one or reply to it.",
+      error: "There is no recent picture in this conversation. Look for an older one with search_history, or ask the user to attach one or reply to it.",
     };
   }
   return {
     ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.INVALID_INPUT }),
     error: "That is not one of the pictures in this conversation.",
     retryable: true,
-    guidance: `Call the tool again with one of these ids: ${images.map(image => image.id).join(", ")}. If none is the one they mean, ask the user to reply to the picture.`,
+    guidance: `Call the tool again with one of these ids: ${images.map(image => image.id).join(", ")}. If none is the one they mean, look for it with search_history or ask the user to reply to the picture.`,
   };
 }
 
@@ -904,6 +907,7 @@ async function handleLookupKb(args, message, client) {
 const HISTORY_CANDIDATES = 30;
 const HISTORY_EDGE_ROWS = 400;
 const HISTORY_HIGHLIGHTS = 3;
+const HISTORY_PICTURE_CHARS = 600;
 
 // Tight AND matches first; OR only tops up, since any single shared word satisfies it.
 function historyKeywordHits(channelId, queries, range) {
@@ -922,7 +926,7 @@ function historyAuthorName(authorId, message, client) {
     || "unknown user";
 }
 
-function formatHistoryHit(row, message, client, maxLen = 300) {
+function formatHistoryHit(row, message, client, maxLen = messageArchive.isPictureRow(row) ? HISTORY_PICTURE_CHARS : 300) {
   return {
     message_id: row.message_id,
     author: historyAuthorName(row.author_id, message, client),
@@ -943,7 +947,20 @@ function invalidHistoryArgs(detail) {
   };
 }
 
-async function searchHistoryByQuery(channelId, query, { range, order, limit }, message, client) {
+async function attachPictures(results, rows, message, client, toolCtx) {
+  const pictureHits = results.filter((_, i) => messageArchive.isPictureRow(rows[i]));
+  if (pictureHits.length === 0) return;
+  const images = await reopenPictures(pictureHits.map(hit => hit.message_id), message.channel, client);
+  const known = new Set(toolCtx?.images?.map(image => image.id));
+  toolCtx?.images?.push(...images.filter(image => !known.has(image.id)));
+  for (const hit of pictureHits) {
+    const ids = images.filter(image => image.messageId === hit.message_id).map(image => image.id);
+    if (ids.length > 0) hit.picture_ids = ids;
+    else hit.picture_note = "Only the description is available, so this picture cannot be viewed or changed now.";
+  }
+}
+
+async function searchHistoryByQuery(channelId, query, { range, order, limit }, message, client, toolCtx) {
   const queries = buildFTSQueries(query);
   const selfId = client?.user?.id;
   let ranked;
@@ -951,10 +968,10 @@ async function searchHistoryByQuery(channelId, query, { range, order, limit }, m
 
   if (order !== "relevance") {
     // Time-ordered answers need every keyword match in date order; semantic top-N is not exhaustive over time.
-    const strict = queries ? messageArchive.searchFTS(channelId, queries.all, limit, { range, order }) : [];
+    const strict = queries ? messageArchive.searchFTS(channelId, queries.all, limit * 2, { range, order }) : [];
     ranked = strict.length > 0 || !queries || queries.tokens.length === 1
       ? strict
-      : messageArchive.searchFTS(channelId, queries.any, limit, { range, order });
+      : messageArchive.searchFTS(channelId, queries.any, limit * 2, { range, order });
   } else {
     const keywordHits = historyKeywordHits(channelId, queries, range);
     let semanticHits = [];
@@ -966,13 +983,15 @@ async function searchHistoryByQuery(channelId, query, { range, order, limit }, m
       logger.warn(`[search_history] Semantic search unavailable, using keywords only: ${err.message}`);
     }
     ranked = fuseRankings([keywordHits, semanticHits], {
-      limit,
-      weightFor: (row) => (row.author_id === selfId ? HISTORY_SELF_WEIGHT : 1),
+      limit: limit * 2,
+      weightFor: (row) => (row.author_id === selfId && !messageArchive.isPictureRow(row) ? HISTORY_SELF_WEIGHT : 1),
     });
-    totalMatches = new Set([...keywordHits, ...semanticHits].map(r => r.id)).size;
+    totalMatches = new Set([...keywordHits, ...semanticHits].map(r => r.message_id)).size;
   }
+  ranked = onePerMessage(ranked).slice(0, limit);
 
   const out = { results: ranked.map((r, i) => ({ result_index: i + 1, ...formatHistoryHit(r, message, client) })) };
+  await attachPictures(out.results, ranked, message, client, toolCtx);
   if (queries && (range || order !== "relevance")) {
     const mentions = messageArchive.countFTS(channelId, queries.all, range);
     out.mentions = {
@@ -1007,14 +1026,14 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   const chunks = new Map(messageArchive.getChunksByIds(shown.flat().map(r => r.id)).map(r => [r.id, r]));
 
   const conversations = shown.map(group => {
-    const rows = group.map(r => chunks.get(r.id)).filter(Boolean);
+    const rows = onePerMessage(group.map(r => chunks.get(r.id)).filter(Boolean));
     const first = group[0].created_at;
     const last = group[group.length - 1].created_at;
     return {
       started: `<t:${Math.floor(first / 1000)}:f>`,
       date: isoDate(first),
       duration_minutes: Math.round((last - first) / 60000),
-      message_count: group.length,
+      message_count: onePerMessage(group).length,
       participants: [...new Set(group.map(r => historyAuthorName(r.author_id, message, client)))],
       highlights: pickRepresentative(rows, HISTORY_HIGHLIGHTS, client?.user?.id).map(r => formatHistoryHit(r, message, client, 200)),
     };
@@ -1023,7 +1042,7 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   const out = {
     conversations,
     total_conversations: range ? allGroups.length : undefined,
-    total_messages: range ? index.length : undefined,
+    total_messages: range ? onePerMessage(index).length : undefined,
     note: conversations.length === 0
       ? "No messages in this channel's history for that period. Say you have no record of it, not that nothing happened."
       : "Summarize these conversations in your own words. Highlights are samples chosen to represent each conversation, not full transcripts.",
@@ -1039,7 +1058,7 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   return out;
 }
 
-async function handleSearchHistory(args, message, client) {
+async function handleSearchHistory(args, message, client, toolCtx) {
   const channelId = message.channelId;
   const query = typeof args?.query === "string" ? args.query.trim() : "";
   const order = args?.order || "relevance";
@@ -1052,7 +1071,7 @@ async function handleSearchHistory(args, message, client) {
 
   try {
     const out = query
-      ? await searchHistoryByQuery(channelId, query, { range, order, limit }, message, client)
+      ? await searchHistoryByQuery(channelId, query, { range, order, limit }, message, client, toolCtx)
       : browseHistory(channelId, { range, order, limit }, message, client);
 
     if (range) {

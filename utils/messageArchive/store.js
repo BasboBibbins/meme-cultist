@@ -9,6 +9,8 @@ const path = require("path");
 const Database = require("better-sqlite3");
 const logger = require("../logger");
 
+const PICTURE_CHUNK = 1;
+
 let _db = null;
 
 function openDb() {
@@ -97,6 +99,20 @@ function getTranscript(messageId) {
   return openDb().prepare("SELECT transcript FROM voice_transcripts WHERE message_id = ?").get(messageId)?.transcript ?? null;
 }
 
+function insertPicture({ channelId, messageId, authorId, content, createdAt }) {
+  return insertChunk({ channelId, messageId, authorId, content, chunkIndex: PICTURE_CHUNK, createdAt });
+}
+
+function getPicture(messageId) {
+  return openDb()
+    .prepare("SELECT content FROM message_chunks WHERE message_id = ? AND chunk_index = ?")
+    .get(messageId, PICTURE_CHUNK)?.content ?? null;
+}
+
+function isPictureRow(row) {
+  return row.chunk_index === PICTURE_CHUNK;
+}
+
 function rangeClause(range, column = "created_at") {
   const clauses = [];
   const params = [];
@@ -112,7 +128,7 @@ function searchFTS(channelId, query, limit = 30, { range = null, order = "releva
   const time = rangeClause(range, "mc.created_at");
   try {
     return db.prepare(`
-            SELECT mc.id, mc.channel_id, mc.message_id, mc.author_id, mc.content, mc.created_at,
+            SELECT mc.id, mc.channel_id, mc.message_id, mc.author_id, mc.content, mc.chunk_index, mc.created_at,
                    rank
             FROM message_chunks_fts
             JOIN message_chunks mc ON mc.id = message_chunks_fts.rowid
@@ -131,7 +147,7 @@ function countFTS(channelId, query, range = null) {
   const time = rangeClause(range, "mc.created_at");
   try {
     const row = db.prepare(`
-            SELECT COUNT(*) AS count, MIN(mc.created_at) AS first, MAX(mc.created_at) AS last
+            SELECT COUNT(DISTINCT mc.message_id) AS count, MIN(mc.created_at) AS first, MAX(mc.created_at) AS last
             FROM message_chunks_fts
             JOIN message_chunks mc ON mc.id = message_chunks_fts.rowid
             WHERE message_chunks_fts MATCH ? AND mc.channel_id = ?${time.sql}
@@ -148,7 +164,7 @@ function getRangeIndex(channelId, { range = null, order = "oldest", limit = 1000
   const db = openDb();
   const time = rangeClause(range);
   return db.prepare(`
-        SELECT id, author_id, created_at FROM message_chunks
+        SELECT id, message_id, chunk_index, author_id, created_at FROM message_chunks
         WHERE channel_id = ?${time.sql}
         ORDER BY created_at ${order === "newest" ? "DESC" : "ASC"}
         LIMIT ?
@@ -162,7 +178,7 @@ function getChunksByIds(ids) {
   for (let i = 0; i < ids.length; i += 500) {
     const batch = ids.slice(i, i + 500);
     rows.push(...db.prepare(
-      `SELECT id, message_id, author_id, content, created_at, embedding FROM message_chunks WHERE id IN (${batch.map(() => "?").join(",")})`
+      `SELECT id, message_id, author_id, content, chunk_index, created_at, embedding FROM message_chunks WHERE id IN (${batch.map(() => "?").join(",")})`
     ).all(...batch));
   }
   return rows;
@@ -222,7 +238,7 @@ function searchSemanticFull(channelId, queryEmbedding, limit = 5, range = null) 
   }
   if (top.length === 0) return [];
   const byId = new Map(db.prepare(
-    `SELECT id, channel_id, message_id, author_id, content, created_at FROM message_chunks WHERE id IN (${top.map(() => "?").join(",")})`
+    `SELECT id, channel_id, message_id, author_id, content, chunk_index, created_at FROM message_chunks WHERE id IN (${top.map(() => "?").join(",")})`
   ).all(...top.map(t => t.id)).map(r => [r.id, r]));
   return top.filter(t => byId.has(t.id)).map(t => ({ ...byId.get(t.id), score: t.score }));
 }
@@ -280,9 +296,10 @@ function getMaxMessageIdForChannel(channelId) {
   return row?.max_id || null;
 }
 
+// Pictures are stored at once but text waits for a summary, so a lone picture must not look like a filled archive.
 function countForChannel(channelId) {
   const db = openDb();
-  const row = db.prepare("SELECT COUNT(*) AS c FROM message_chunks WHERE channel_id = ?").get(channelId);
+  const row = db.prepare("SELECT COUNT(*) AS c FROM message_chunks WHERE channel_id = ? AND chunk_index <> ?").get(channelId, PICTURE_CHUNK);
   return row?.c || 0;
 }
 
@@ -366,6 +383,9 @@ function prune({ retentionDays = 0, maxRowsPerChannel = 0 } = {}) {
 
 module.exports = {
   insertChunk,
+  insertPicture,
+  getPicture,
+  isPictureRow,
   saveTranscript,
   getTranscript,
   searchFTS,
