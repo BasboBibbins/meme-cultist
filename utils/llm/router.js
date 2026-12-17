@@ -30,8 +30,8 @@ const VIDEO_ESTIMATE_OUTPUT_TOKENS = 600;
 const VIDEO_FPS = { short: 1, long: 0.5 };
 const GIF_LOOK = { fps: 2, seconds: 10, outputTokens: 120 };
 const VIDEO_REFUSALS = {
-  user: "they have had you watch their share of videos for today, and it resets at midnight UTC",
-  default: "watching videos is resting until its allowance refills",
+  user: hold => `they have had you watch their share of videos for today, and it resets <t:${Math.floor(hold.resetsAt / 1000)}:R>`,
+  default: () => "watching videos is resting until its allowance refills",
 };
 const OUTAGE_CODES = new Set([
   CODES.TIMEOUT, CODES.NETWORK, CODES.UPSTREAM_UNAVAILABLE, CODES.UPSTREAM_ERROR, CODES.RATE_LIMITED, CODES.QUOTA_EXCEEDED,
@@ -247,7 +247,7 @@ async function watchVideo({ video, question = null, userId = null, timeoutMs }) 
   const seconds = config.VIDEO_MAX_SECONDS;
   const expected = media ? Math.min(seconds, Buffer.byteLength(media.base64, "base64") / ASSUMED_VIDEO_BYTES_PER_SECOND) : seconds;
   const hold = geminiBudget.reserve("video", estimateVideoMicros(model, expected, fps, VIDEO_ESTIMATE_OUTPUT_TOKENS), { userId });
-  if (!hold.allowed) return { error: VIDEO_REFUSALS[hold.reason] ?? VIDEO_REFUSALS.default, error_code: CODES.GEMINI_BUDGET_EXHAUSTED };
+  if (!hold.allowed) return { error: (VIDEO_REFUSALS[hold.reason] ?? VIDEO_REFUSALS.default)(hold), error_code: CODES.GEMINI_BUDGET_EXHAUSTED };
 
   let result;
   try {

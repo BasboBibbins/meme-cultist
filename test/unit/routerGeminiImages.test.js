@@ -163,8 +163,8 @@ describe("watchVideo", () => {
   });
 
   test("a refusal says whether it is the person or everyone", async () => {
-    mockReserve.mockReturnValue({ allowed: false, reason: "user" });
-    expect((await router.watchVideo({ video: link })).error).toMatch(/their share/);
+    mockReserve.mockReturnValue({ allowed: false, reason: "user", resetsAt: 1_000_000 });
+    expect((await router.watchVideo({ video: link })).error).toMatch(/their share.*<t:1000:R>/);
     mockReserve.mockReturnValue({ allowed: false, reason: "daily" });
     expect((await router.watchVideo({ video: link })).error).toMatch(/resting/);
     expect(mockGemini.watchVideo).not.toHaveBeenCalled();
