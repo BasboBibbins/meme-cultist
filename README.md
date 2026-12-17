@@ -39,7 +39,7 @@ All games feed into `/stats` (per-game profit, biggest win/loss, etc.) and `/lea
 
 ### 🎨 Themes & Shop
 - Daily rotating shop with cosmetic items (seeded per-day, so everyone sees the same stock)
-- Themes in four tiers: **Colorway** (palette swap), **Styled** (one game reskinned), **Full** (everything), **Limited** (seasonal)
+- Themes in four tiers: **Colorway** (palette swap), **Styled** (palette and background), **Full** (plus custom slot symbols), **Limited** (seasonal)
 - Themes affect canvas renders for every game — felt, cards, dice, chips, the works
 
 ### 🎵 Music
