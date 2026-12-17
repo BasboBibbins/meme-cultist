@@ -22,6 +22,7 @@ const { sharedPictureText, sharedVideoText } = require("./utils/pictureMemory");
 const { findGifs, pictureBehindLink, seeGifs } = require("./utils/gifs");
 const { findVideo, videoBehindLink, watch, videoContext } = require("./utils/videos");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
+const { keepTyping } = require("./utils/typing");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
 const { initJackpot, addJackpotInterest } = require("./utils/jackpot");
 const moment = require("dayjs");
@@ -801,6 +802,11 @@ if (DELETE_SLASH) {
       }
     }
 
+    let stopTyping = null;
+    const showTyping = () => {
+      stopTyping = stopTyping ?? keepTyping(message.channel);
+    };
+
     // Perception must never abort the turn: a failure here still has to reach
     // handleBotMessage as [VISION/LINK UNAVAILABLE] so the bot explains itself
     // instead of going silent. The finally also has to cover this block, or a
@@ -811,7 +817,7 @@ if (DELETE_SLASH) {
       const clip = findAudioAttachment(message);
       let audioContext = null;
       if (clip) {
-        message.channel.sendTyping().catch(() => {});
+        showTyping();
         let heard;
         try {
           heard = await transcribeAudio({ audioUrl: clip.url, seconds: clip.duration });
@@ -844,7 +850,7 @@ if (DELETE_SLASH) {
       const ownWords = message.content?.replace(/https?:\/\/\S+/g, "").trim() || null;
       let gifBlock = null;
       const lookAtGifs = async (items) => {
-        message.channel.sendTyping().catch(() => {});
+        showTyping();
         const { block, summary, toArchive } = await seeGifs(items, { displayName, question: ownWords });
         if (summary) {
           recordPerception(client, message.channel.id, {
@@ -871,7 +877,7 @@ if (DELETE_SLASH) {
 
       const imageUrls = [...message.attachments.values()].filter(a => a.contentType?.startsWith("image/") && a.contentType !== "image/gif").map(a => a.url);
       if (imageUrls.length > 0) {
-        message.channel.sendTyping().catch(() => {});
+        showTyping();
         let result;
         try {
           result = await describeImage({ imageUrls: imageUrls.slice(0, PERCEPTION_MAX_IMAGES), userHint: message.content || null });
@@ -906,7 +912,7 @@ if (DELETE_SLASH) {
       }
 
       const seeVideo = async (video) => {
-        message.channel.sendTyping().catch(() => {});
+        showTyping();
         let seen;
         try {
           seen = await watch(video, { question: ownWords, userId: message.author.id });
@@ -942,7 +948,7 @@ if (DELETE_SLASH) {
       if (imageUrls.length === 0 && !videoBlock && !gifBlock) {
         const url = extractFirstUrl(message.content);
         if (url) {
-          message.channel.sendTyping().catch(() => {});
+          showTyping();
           let page;
           try {
             page = await fetchPageText(url);
@@ -972,6 +978,7 @@ if (DELETE_SLASH) {
       }
 
       extraContext = [audioContext, extraContext, gifBlock, videoBlock].filter(Boolean).join("\n\n") || null;
+      stopTyping?.();
 
       if (isChatbotChannelResult && !APRIL_FOOLS_MODE) {
         await handleBotMessage(client, message, null, null, false, extraContext);
@@ -979,6 +986,7 @@ if (DELETE_SLASH) {
         await handleBotMessage(client, message, null, null, true, extraContext);
       }
     } finally {
+      stopTyping?.();
       if (isChatbotChannelResult) {
         rateLimiter.endChatTurn(message.author.id);
       }
