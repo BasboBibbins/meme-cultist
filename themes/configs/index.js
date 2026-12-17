@@ -233,7 +233,8 @@ const halloweenColors = {
 };
 const christmasColors = {
   background:  path.join(BACKGROUND_BASE, "christmas.png"),
-  feltColor:   "rgba(14, 46, 32, 0.8)",
+  backgroundOverlayAlpha: 0.35,
+  feltColor:   "rgba(14, 46, 32, 0.6)",
   feltDark:    "#0a2218",
   tableGreen:  "#164a32",
   gold:        "#e8b84a",
@@ -798,16 +799,18 @@ const themes = {
     christmasColors,
     {
       slots: {
+        feltColor:           "rgba(14, 46, 32, 0.35)",
         reelBackground:      "rgba(10, 34, 24, 0.8)",
         frameColor:          "#c62834",
         frameDarkColor:      "#8f1a24",
         frameBronze:         "#5e1018",
         dividerColor:        "#164a32",
-        highlightWin:        "rgba(232, 184, 74, 0.5)",
+        highlightWin:        "rgba(232, 184, 74, 0.35)",
         bannerBackground:    "#0e2e20",
         bannerBackgroundEnd: "#071a12",
         motionBlurOverlay:   "rgba(14, 46, 32, 0.5)",
         paylineColors:       ["#ff4d5a", "#8ff0a4", "#e8b84a", "#c79bff", "#7cc8ff"],
+        symbols: sprites("christmas", ["Candy Cane", "Jingle Bell", "Snowflake", "Gingerbread", "Xmas Tree", "Present", "Coal", "Santa", "Wild", "Bonus"]),
       },
       roulette: {
         woodInner:       "#5a3420",
