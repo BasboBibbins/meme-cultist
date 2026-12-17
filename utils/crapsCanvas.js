@@ -517,14 +517,7 @@ function drawPlayerRoster(ctx, state, avatars, colors) {
     drawAvatarCircle(ctx, avCX, avCY, avRadius, avatars[uid], ringColor, colors.feltDark);
 
     if (isShooter) {
-      // Dice glyph next to the avatar so the shooter is unambiguous.
-      ctx.save();
-      ctx.font = "12px Arial";
-      ctx.fillStyle = gold;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("🎲", avCX + avRadius + 18, avCY);
-      ctx.restore();
+      drawDieFace(ctx, avCX + avRadius + 11, avCY - 7, 14, 5, colors);
     }
 
     const textX = avCX + avRadius + (isShooter ? 30 : 12);

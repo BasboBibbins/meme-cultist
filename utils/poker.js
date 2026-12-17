@@ -280,7 +280,7 @@ async function drawPokerPaytable(themeColors, opts = {}) {
   const rowsTop = explTop + explH + 20;
   const totalRowsH = PAYTABLE_ENTRIES.length * (rowH + rowGap);
 
-  const jackpotPillH = jackpotAmount != null ? 64 : 0;
+  const jackpotPillH = jackpotAmount == null ? 0 : minBet == null ? 64 : 80;
   const jackpotGap = jackpotAmount != null ? 18 : 0;
   const PT_H = rowsTop + totalRowsH + jackpotGap + jackpotPillH + MARGIN_X;
 
@@ -360,7 +360,7 @@ async function drawPokerPaytable(themeColors, opts = {}) {
 
     ctx.font = "bold 13px Arial";
     ctx.fillStyle = withAlpha(colors.gold || "#ffd700", 0.95);
-    ctx.fillText("🎰 PROGRESSIVE JACKPOT", PT_W / 2, pillY + 18);
+    ctx.fillText("PROGRESSIVE JACKPOT", PT_W / 2, pillY + 18);
 
     ctx.font = "bold 22px Arial";
     ctx.fillStyle = colors.gold || "#ffd700";
@@ -370,7 +370,7 @@ async function drawPokerPaytable(themeColors, opts = {}) {
     if (minBet != null) {
       ctx.font = "11px Arial";
       ctx.fillStyle = withAlpha(colors.textWhite || "#ffffff", 0.6);
-      ctx.fillText(`Royal Flush at or above ${minBet.toLocaleString("en-US")} ${currencyName} bet wins it.`, PT_W / 2, pillY + jackpotPillH - 10);
+      ctx.fillText(`Royal Flush at or above ${minBet.toLocaleString("en-US")} ${currencyName} bet wins it.`, PT_W / 2, pillY + jackpotPillH - 14);
     }
     ctx.restore();
   }

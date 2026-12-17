@@ -55,7 +55,6 @@ module.exports = {
     slots: {
       frameColor:         "#ffd700",
       frameDarkColor:     "#c8a830",
-      frameBronze:        "#8b6914",
       dividerColor:       "#1a6b35",
       highlightWin:       "rgba(255, 215, 0, 0.6)",
       bannerBackground:   "#2a0a00",
