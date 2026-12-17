@@ -132,6 +132,13 @@ describe("finding a picture again", () => {
     expect(llm.describeImage).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: ["https://cdn/fresh.png"] }));
   });
 
+  test("is found even when the search names a person or the whole server", async () => {
+    storePicture(1, "Picture: a tabby cat asleep in a box");
+    const s = scene([pictureMessage(1)]);
+    const found = await call("search_history", { query: "cat in a box picture", user: "Sam", scope: "server" }, s, newTurn());
+    expect(found.results[0].picture_ids).toEqual([img(1)]);
+  });
+
   test("the link to a found picture works whether it is cited by number or by message id", () => {
     const citations = { msg: new Map([[1, id(1)], [2, id(2)]]), kb: new Set() };
     expect(applyCitations(`here [[cite:msg:${id(2)}]] [[cite:msg:2]] [[cite:msg:${id(7)}]]`, citations, "g", "c"))

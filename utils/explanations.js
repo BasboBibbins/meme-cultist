@@ -600,6 +600,8 @@ module.exports = {
 
             **Picture Memory (experimental):** The bot remembers pictures it has looked at or made, so you can ask about an older one ("find that cat in the party hat from last month") and keep changing it. It remembers what a picture showed, not the picture itself, so a deleted one can't be reopened. Pictures from before this update (v5.12.1) aren't covered, and nothing is remembered while you're in \`/incognito\`.
 
+            **Asking About the Server (experimental):** Ask what people said or how something went, in any channel: "how was the raid last night?", "did Alex say they were coming?", or "how many times has Alex said bruh?". Counts cover the exact word and are estimated for very common ones. The bot only searches channels that everyone in the current channel can see, so private and age-restricted channels are only searched from inside them. Messages from people using \`/incognito\` are left out.
+
             **Web Search:** When a conversation turns to current events, sports, news, or anything recent, the bot looks up the details on its own instead of guessing or asking you, and answers in its normal voice. A quick reaction to something it already covered doesn't trigger a search.
         `,
     note: `

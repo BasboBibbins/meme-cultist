@@ -15,7 +15,7 @@ const { parseVideoLink, watch, partialNote } = require("./videos");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
 const { getDailyShopStock, nextShopResetEpoch, formatPrice } = require("./inventory");
 const explanations = require("./explanations");
-const { CURRENCY_NAME, REMINDER_MAX_ACTIVE_PER_USER, REMINDER_MAX_GROUP_SIZE, BRAVE_API_KEY, EPISODE_RECALL_MIN_SCORE, HISTORY_SEMANTIC_MIN_SCORE, HISTORY_SELF_WEIGHT, HISTORY_CONVERSATION_GAP_HOURS, KB_LEXICAL_FALLBACK_MIN_SCORE, KB_LOOKUP_TOTAL_CHARS } = require("../config.js");
+const { CURRENCY_NAME, REMINDER_MAX_ACTIVE_PER_USER, REMINDER_MAX_GROUP_SIZE, BRAVE_API_KEY, EPISODE_RECALL_MIN_SCORE, HISTORY_SEMANTIC_MIN_SCORE, HISTORY_SELF_WEIGHT, HISTORY_CONVERSATION_GAP_HOURS, KB_LEXICAL_FALLBACK_MIN_SCORE, KB_LOOKUP_TOTAL_CHARS, SERVER_SEARCH_ENABLED } = require("../config.js");
 const { buildFTSQueries, fuseRankings } = require("./ftsQuery");
 const { parseRange, groupConversations, selectConversations, pickRepresentative, coverageGaps, isoDate } = require("./historyTime");
 const config = require("../config.js");
@@ -28,6 +28,8 @@ const episodes = require("./episodes");
 const kbProposals = require("./kbProposals");
 const { CODES: TOOL_ERROR_CODES, normalizeToolError, decorateToolError } = require("./toolErrors");
 const webSearchBudget = require("./webSearchBudget");
+const { searchServer } = require("./serverSearch");
+const { isArchiveOptedOut } = require("./incognito");
 
 // Tool definitions for DeepSeek function calling
 const SIDE_EFFECT_TOOLS = new Set(["generate_image", "set_reminder", "propose_kb_entry", "set_directive", "remove_directive"]);
@@ -313,12 +315,14 @@ const TOOLS = [
     function: {
       name: "search_history",
       description:
-        "Keyword + semantic search of this channel's full past message history, optionally limited to a time period. " +
+        "Search past messages, optionally by person and time period. scope 'channel' searches this channel by keyword and meaning. " +
+        "scope 'server' searches every channel the people here can see: use it for anything said or done elsewhere, 'every chat', or a server event you did not see. " +
+        "To count how often a word was said, set count and put only that word in query. " +
         "Call AT MOST ONCE per turn with a single, comprehensive call. If results are empty or thin, synthesize from what is returned. Do NOT retry with re-phrasings. " +
         "It also finds older pictures, shared by people or made by you, by what they show. A hit with picture_ids can be passed to view_image or generate_image; cite it so the user can open it. " +
         "Hits with from_you: true are your own earlier replies, not something a user said. " +
         "For time questions, compute after/before as ISO dates from the [Now] block (before is exclusive): " +
-        "'last week' = the previous Monday to Sunday, 'recently' = the last 7 days, 'in 2025' = after 2025-01-01, before 2026-01-01. " +
+        "'last night' = after yesterday's date, 'last week' = the previous Monday to Sunday, 'recently' = the last 7 days, 'in 2025' = after 2025-01-01, before 2026-01-01. " +
         "With no query, it summarizes the period as conversations with sample highlights. " +
         "order 'oldest' with no query and no dates answers 'what was our first conversation'. " +
         "With a query and dates, mentions.count answers 'was X ever mentioned'. " +
@@ -326,9 +330,12 @@ const TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "What to find. Omit to summarize a period instead of searching it." },
-          after: { type: "string", description: "Inclusive start, ISO date (YYYY-MM-DD) in UTC." },
-          before: { type: "string", description: "Exclusive end, ISO date (YYYY-MM-DD) in UTC." },
+          query: { type: "string", description: "The few words the messages themselves would contain. Who wrote them goes in user, never here. Omit to summarize a period instead of searching it." },
+          scope: { type: "string", enum: ["channel", "server"], description: "channel (default), or server for all channels." },
+          user: { type: "string", description: "Only messages written by this person (ID or name). Always set it for 'did X say' or 'what did X say'." },
+          count: { type: "boolean", description: "true for 'how many times'. Returns an exact count." },
+          after: { type: "string", description: "Inclusive start, ISO date (YYYY-MM-DD) in UTC. Always set it when they name a time, like last night." },
+          before: { type: "string", description: "Exclusive end, ISO date (YYYY-MM-DD) in UTC. Leave out for 'last night' and 'yesterday', which run past midnight UTC." },
           order: { type: "string", enum: ["relevance", "oldest", "newest"], description: "relevance (default), or oldest/newest for first or latest occurrences." },
           limit: { type: "integer", description: "Results, or conversations when summarizing a period (default 5, max 10)." }
         },
@@ -939,6 +946,7 @@ const HISTORY_CANDIDATES = 30;
 const HISTORY_EDGE_ROWS = 400;
 const HISTORY_HIGHLIGHTS = 3;
 const HISTORY_PICTURE_CHARS = 600;
+const PICTURE_WORDS = /\b(pics?|pictures?|photos?|images?|pfp|screenshots?|drawings?|drew|drawn|gifs?)\b/i;
 
 // Tight AND matches first; OR only tops up, since any single shared word satisfies it.
 function historyKeywordHits(channelId, queries, range) {
@@ -1089,6 +1097,22 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   return out;
 }
 
+async function searchBeyondArchive(args, options, message, client) {
+  let authorId = null;
+  if (args.user) {
+    const named = args.user.replace(/[<@!>[\]]/g, "").replace(/^user_(?=\d+$)/, "").trim();
+    const member = /^(me|myself)$/i.test(named) ? message.member : await resolveMember(named, message.guild);
+    authorId = member?.id ?? (/^\d{17,20}$/.test(named) ? named : null);
+    if (!authorId) {
+      return { ...normalizeToolError("search_history", null, { code: TOOL_ERROR_CODES.NOT_FOUND }), error: `Nobody here goes by "${named}". Ask who they mean.` };
+    }
+    if (await isArchiveOptedOut(authorId, message.channelId)) {
+      return { ...normalizeToolError("search_history", null, { code: TOOL_ERROR_CODES.NOT_PERMITTED }), error: "That person's messages are kept out of your memory by their privacy settings, so you can't look them up." };
+    }
+  }
+  return searchServer({ ...options, authorId, count: args.count, scope: args.scope === "server" ? "server" : "channel" }, message, client);
+}
+
 async function handleSearchHistory(args, message, client, toolCtx) {
   const channelId = message.channelId;
   const query = typeof args?.query === "string" ? args.query.trim() : "";
@@ -1096,14 +1120,23 @@ async function handleSearchHistory(args, message, client, toolCtx) {
   const limit = Math.min(Math.max(args?.limit || 5, 1), 10);
   const range = parseRange(args || {});
   if (range?.error) return invalidHistoryArgs(range.error);
-  if (!query && !range && order === "relevance") {
+  if (!query && !range && !args?.user && order === "relevance") {
     return invalidHistoryArgs("Provide a query, a date range with after and/or before, or order set to oldest or newest.");
   }
 
   try {
+    const beyondArchive = () => searchBeyondArchive(args, { query, range, order, limit }, message, client);
+    const asksBeyond = SERVER_SEARCH_ENABLED && Boolean(args?.scope === "server" || args?.user || args?.count);
+    // Only the archive knows what a picture showed, so it goes first however the search was scoped.
+    const aboutPicture = query && !args?.count && PICTURE_WORDS.test(`${query} ${message.content ?? ""}`);
+    if (asksBeyond && !aboutPicture) return await beyondArchive();
     const out = query
       ? await searchHistoryByQuery(channelId, query, { range, order, limit }, message, client, toolCtx)
       : browseHistory(channelId, { range, order, limit }, message, client);
+    // Outside the chatbot channels the archive holds nothing but pictures the bot made.
+    const unarchived = message.channel && !isChatbotChannel(channelId, message.channel.parentId);
+    if (SERVER_SEARCH_ENABLED && unarchived && !(out.results ?? out.conversations).length) return await beyondArchive();
+    if (asksBeyond && !out.results.some(r => r.picture_ids || r.picture_note)) return await beyondArchive();
 
     if (range) {
       const bounds = messageArchive.getBounds(channelId);

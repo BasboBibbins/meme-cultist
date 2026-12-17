@@ -57,6 +57,7 @@ const { hydrateVoiceNote } = require("./voiceNotes");
 const { madeBy, madePictureText } = require("./pictureMemory");
 const { collectImages, buildImagesBlock, repliedPictureNote } = require("./channelImages");
 const { loadReply, nearestFirst, buildReplyBlock } = require("./replyContext");
+const { isArchiveOptedOut, optedOutCached } = require("./incognito");
 const { isArchivable } = require("./jobs/backfillHandlers");
 const { assembleSystemPrompt, assembleTurnContext, formatAgeBucket, buildChannelContentBlock, TURN_CONTEXT_LEGEND_BLOCK } = require("./openai-system-prompts");
 const { chatWithSchema, parseAndValidate } = require("./schemas");
@@ -105,7 +106,8 @@ function collectCitations(toolName, toolResult, citationStore) {
   if (toolName === "search_history") {
     for (const r of toolResult.results) {
       if (r.result_index != null && r.message_id) {
-        citationStore.msg.set(r.result_index, r.message_id);
+        const elsewhere = r.channel?.match(/\d+/)?.[0];
+        citationStore.msg.set(r.result_index, elsewhere ? `${elsewhere}/${r.message_id}` : r.message_id);
       }
     }
   } else if (toolName === "lookup_kb") {
@@ -124,10 +126,11 @@ function applyCitations(text, citationStore, guildId, channelId) {
   return text.replace(/\[\[cite:(msg|kb):([^\]]+)\]\]/g, (match, type, ref) => {
     if (type === "msg") {
       const cited = ref.trim();
-      const idx = [...citationStore.msg].find(([, messageId]) => messageId === cited)?.[0] ?? parseInt(cited, 10);
+      const idx = [...citationStore.msg].find(([, where]) => where.split("/").pop() === cited)?.[0] ?? parseInt(cited, 10);
       if (isNaN(idx) || !citationStore.msg.has(idx) || seenMsg.has(idx)) return "";
       seenMsg.add(idx);
-      return `([jump](https://discord.com/channels/${guildId}/${channelId}/${citationStore.msg.get(idx)}))`;
+      const where = citationStore.msg.get(idx);
+      return `([jump](https://discord.com/channels/${guildId}/${where.includes("/") ? where : `${channelId}/${where}`}))`;
     }
     if (type === "kb") {
       const slug = ref.trim();
@@ -756,7 +759,7 @@ function buildToolBlock({ webSearch }) {
     "- Stop changing a picture once the user stops asking. Praise, thanks, jokes, questions about it, and new topics need no new picture, and \"it\" in a new topic means that topic. Pictures come from a small daily allowance, so never make one nobody asked for.",
     "- view_image: never guess what a picture shows. Use it when the user brings up a picture you have not looked at, or a detail you were not told.",
     "- Older pictures: when the user means one the [Images] block does not list (\"that cat from last month\"), find it with search_history, then use the id it returns.",
-    "- search_history: call at most once per turn with a single comprehensive query, then synthesize from the results. Do NOT retry with re-phrasings.",
+    "- search_history: call at most once per turn with a single comprehensive query, then synthesize from the results. Do NOT retry with re-phrasings. You only see this conversation, so when someone asks what a person said, how often, or how something in the server went, look with scope \"server\" instead of saying you don't know or weren't there.",
     "- lookup_kb: if a [KnowledgeBase] block is present in this turn, answer from it directly; only call lookup_kb for a topic that block does not cover, or for an entry the block shows as a partial.",
     "- set_directive when a user tells you how to behave from now on, then confirm briefly; remove_directive when they cancel such a rule.",
     "Citations: when your reply uses a search_history result, embed [[cite:msg:N]] (N = that result's result_index) immediately after the relevant claim. When using a lookup_kb result, embed [[cite:kb:slug]] (slug from the result). Each citation token may appear at most once; duplicates are stripped.",
@@ -3126,19 +3129,6 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
   } finally {
     typing = false;
   }
-}
-
-// Read-only on purpose: getUserChatbotData would write a partial row for every historical author.
-async function isArchiveOptedOut(userId, channelId) {
-  const chatbot = await usersDb.get(`${userId}.chatbot`);
-  if (!chatbot) return false;
-  const channels = Array.isArray(chatbot.incognitoChannels) ? chatbot.incognitoChannels : [];
-  return Boolean(chatbot.incognitoMode) || channels.includes(channelId);
-}
-
-async function optedOutCached(cache, userId, channelId) {
-  if (!cache.has(userId)) cache.set(userId, await isArchiveOptedOut(userId, channelId));
-  return cache.get(userId);
 }
 
 async function archiveHistoryMessage(channelId, msg, seenAuthors = new Map()) {

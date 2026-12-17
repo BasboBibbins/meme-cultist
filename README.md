@@ -13,6 +13,7 @@ Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/)
 - Can see images you share, listen to voice notes, and read web pages when you drop a link
 - Generate images via `/generate` or just ask in chat, then keep editing them in conversation
 - Reply to any message and it reads the conversation around it, so "do this again" or "what did we decide here?" just works
+- Ask about any channel you can see: "how was the raid last night?" or "how many times has Alex said bruh?"
 - Falls back to Gemini when DeepSeek is down, with all Gemini use held to a monthly budget
 - Streaming responses, bookmarks (📌 a message to pin a fact), and a self-critique pass to catch hallucinations
 - **Personas** — give the bot a custom character with `/persona`

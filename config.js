@@ -423,6 +423,12 @@ const config = {
   HISTORY_SELF_WEIGHT: 0.5,
   // Silence longer than this starts a new conversation when search_history summarizes a time range.
   HISTORY_CONVERSATION_GAP_HOURS: 6,
+  // Searches channels outside the archive through Discord's own search, limited to what everyone in the room can read.
+  SERVER_SEARCH_ENABLED: !/^(0|false|no|off)$/i.test(process.env.SERVER_SEARCH_ENABLED || ""),
+  // Word counts read this many messages, 25 per request, and estimate past that.
+  SERVER_SEARCH_COUNT_MAX: 125,
+  // Measured: Discord allows about 2 searches per 5 seconds per server, which its rate limit headers do not show.
+  SERVER_SEARCH_SPACING_MS: 2600,
   // Unembedded archive backlog drains this many rows per job, one job per interval.
   ARCHIVE_EMBED_DRAIN_BATCH: 100,
   ARCHIVE_EMBED_DRAIN_INTERVAL_MS: 900000,
