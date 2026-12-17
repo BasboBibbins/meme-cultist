@@ -10,7 +10,7 @@ const kbPreflight = require("./kb/preflight");
 const messageArchive = require("./messageArchive");
 const { reopenPictures } = require("./channelImages");
 const { describeAtAnySize } = require("./gifs");
-const { onePerMessage, isReopenable } = require("./pictureMemory");
+const { onePerMessage, isReopenable, madePictureText } = require("./pictureMemory");
 const { parseVideoLink, watch, partialNote } = require("./videos");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
 const { getDailyShopStock, nextShopResetEpoch, formatPrice } = require("./inventory");
@@ -767,15 +767,16 @@ async function handleGenerateImage(args, message, client, toolCtx) {
   }
   try {
     const { buffer, mimeType } = await generateImage({ prompt: args.prompt, imageUrl: source?.url ?? null, userId: message.author.id });
+    const requestedBy = message.member?.displayName ?? message.author.username;
     if (toolCtx) {
       const ext = mimeType?.includes("png") ? "png" : "jpg";
       toolCtx.pendingAttachments.push(
-        new AttachmentBuilder(buffer).setName(`generated.${ext}`)
+        new AttachmentBuilder(buffer).setName(`generated.${ext}`).setDescription(madePictureText([{ ...args, requestedBy }], toolCtx.images))
       );
     }
     return {
       success: true,
-      requested_by: message.member?.displayName ?? message.author.username,
+      requested_by: requestedBy,
       message: "Image generated. It will be attached to your message automatically. Simply reply naturally. Do not describe the image or include any attachment markup."
     };
   } catch (err) {

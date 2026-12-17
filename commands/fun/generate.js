@@ -55,7 +55,8 @@ module.exports = {
       const { buffer, mimeType } = await generateImage({ prompt, userId: interaction.user.id });
       const ext = mimeType?.includes("png") ? "png" : "jpg";
       const fileName = `generated.${ext}`;
-      const attachment = new AttachmentBuilder(buffer).setName(fileName);
+      const pictureText = madePictureText([{ prompt, requestedBy: interaction.user.displayName }]);
+      const attachment = new AttachmentBuilder(buffer).setName(fileName).setDescription(pictureText);
 
       const sent = await interaction.editReply({
         embeds: [buildInfoEmbed(interaction.user, interaction.client, prompt)
@@ -67,7 +68,7 @@ module.exports = {
         messageId: sent.id,
         ownerId: interaction.user.id,
         authorId: interaction.client.user.id,
-        content: madePictureText([{ prompt, requestedBy: interaction.user.displayName }]),
+        content: pictureText,
       }).catch(err => logger.error(`[Archive] Could not store a made picture: ${err.message}`));
     } catch (err) {
       logger.error(`[/generate] ${err?.message ?? err}`);
