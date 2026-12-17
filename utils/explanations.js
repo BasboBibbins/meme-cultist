@@ -580,38 +580,49 @@ module.exports = {
   aifeatures: {
     name: "AI Features",
     description: `
-            The chatbot has additional AI capabilities:
-
-            **Image Vision:** Attach an image in a chatbot channel and the bot will see and understand it. Include text with your image to give the bot a hint (e.g., "What's wrong with this screenshot?"). The bot reacts as if it opened the image itself. It won't say "based on the description." It can look at up to 4 images in one message. You can also talk about pictures already in the chat, like "what did that sign say?" or "which of those two is better?", and it works out which one you mean. Reply to a picture to be exact.
+            The chatbot can also watch, listen, read links, and look things up. For anything with pictures, see **AI Pictures**.
 
             **Replying to Messages:** Use Discord's reply on any message, yours, someone else's, or the bot's, to show it what you mean. It reads what was said just before and after, however old the message is. Try "do this again", "can you answer this", or "remind me what we decided here". Outside the chatbot channels, @mention the bot in your reply.
 
             **GIFs and Stickers:** React with a GIF from Discord's GIF picker, your favorites, or an upload, or with a sticker, and the bot sees what happens in it and answers the reaction. You can ask about details too, like what a sign in it says. Links straight to a picture work as well.
 
-            **Watching Videos (experimental):** Post a YouTube link, upload a short clip, or link straight to an MP4, WebM or MOV file, and the bot watches it, with sound, so you can talk about it together. Add a question to ask about something specific, or ask later about a moment in a linked video and it goes back to check. It watches up to 10 minutes, starting from the link's timestamp if there is one. Everyone gets ${GEMINI_USER_DAILY_LIMITS.video} videos a day. Files can be up to 12 MB. Private and age-restricted videos don't work, and neither do videos on sites like X or TikTok.
+            **Watching Videos (experimental):** Post a YouTube link, upload a short clip, or link straight to an MP4, WebM or MOV file, and the bot watches it, with sound, so you can talk about it together. Add a question to ask about something specific, or ask later about a moment in a linked video and it goes back to check. It watches up to 10 minutes, starting from the link's timestamp if there is one. You get up to ${GEMINI_USER_DAILY_LIMITS.video} videos a day, and the count resets at midnight UTC. The whole server shares one allowance too, so it can run out sooner on a busy day. Files can be up to 12 MB. Private and age-restricted videos don't work, and neither do videos on sites like X or TikTok.
 
             **Voice Notes:** Send a voice message or audio file up to 5 minutes long and the bot listens and answers what you said. Like your other messages, what you said can be found later in its channel history, unless you're in \`/incognito\`.
 
-            **URL Context:** Share a link and the bot will automatically read the page content so it can discuss it with you. It works for any HTML page: articles, docs, blogs, etc. The bot references the content naturally as if it read the page.
-
-            **Image Generation:** Generate AI images two ways: use \`/generate [prompt]\` as a slash command, or ask the chatbot directly in conversation ("draw me a cat"). Prompts can be up to 1000 characters.
-
-            **Image Editing:** Ask the chatbot to change a picture ("make the sky purple"). Attach the picture, reply to it, or just say which one you mean. Keep asking for changes and the bot keeps working on its latest version, or say an edit went wrong and it goes back to the one before. Everyone gets ${GEMINI_USER_DAILY_LIMITS.image} pictures a day, edits included. After that, new pictures come from a simpler model and edits wait until midnight UTC.
-
-            **Picture Memory (experimental):** The bot remembers pictures it has looked at or made, so you can ask about an older one ("find that cat in the party hat from last month") and keep changing it. It remembers what a picture showed, not the picture itself, so a deleted one can't be reopened. Pictures from before this update (v5.12.1) aren't covered, and nothing is remembered while you're in \`/incognito\`.
+            **URL Context:** Share a link and the bot will automatically read the page content so it can discuss it with you. It works for any HTML page: articles, docs, blogs, etc.
 
             **Asking About the Server (experimental):** Ask what people said or how something went, in any channel: "how was the raid last night?", "did Alex say they were coming?", or "how many times has Alex said bruh?". Counts cover the exact word and are estimated for very common ones. The bot only searches channels that everyone in the current channel can see, so private and age-restricted channels are only searched from inside them. Messages from people using \`/incognito\` are left out.
 
             **Web Search:** When a conversation turns to current events, sports, news, or anything recent, the bot looks up the details on its own instead of guessing or asking you, and answers in its normal voice. A quick reaction to something it already covered doesn't trigger a search.
         `,
     note: `
-            Image vision, videos, voice notes, and image editing require a Gemini API key, and web search requires a Brave Search key. If one isn't configured, the bot will let you know rather than pretending.
+            GIFs, stickers, videos, and voice notes require a Gemini API key, and web search requires a Brave Search key. If one isn't configured, the bot will let you know rather than pretending.
 
             For web search: searches are paced against a monthly budget, so on a very busy day the bot may answer from what it already knows.
 
-            For URL context: only the first URL per message is fetched. Non-HTML content is skipped. Pages larger than 2MB or with text exceeding 4000 characters are truncated. Fetch requests time out after 8 seconds.
+            For URL context: only the first URL per message is fetched. Links to anything that isn't a page, picture, or video are skipped. Pages larger than 2MB or with text exceeding 4000 characters are truncated. Fetch requests time out after 8 seconds.
+        `
+  },
+  aipictures: {
+    name: "AI Pictures",
+    description: `
+            The chatbot can look at pictures, make them, change them, and remember them.
 
-            For image generation: the chatbot only triggers on direct, explicit requests to create an image, not casual mentions or metaphorical uses of "imagine." Your first 3 new or edited images each day can use Gemini, as long as its shared monthly allowance lasts. After that, new images come from a simpler backup model and editing pauses until midnight UTC or later.
+            **Image Vision:** Attach an image in a chatbot channel and the bot will see and understand it. Include text with your image to give the bot a hint (e.g., "What's wrong with this screenshot?"). It can look at up to 4 images in one message. You can also talk about pictures already in the chat, like "what did that sign say?" or "which of those two is better?", and it works out which one you mean. Reply to a picture to be exact.
+
+            **Image Generation:** Generate AI images two ways: use \`/generate [prompt]\` as a slash command, or ask the chatbot directly in conversation ("draw me a cat"). Prompts can be up to 1000 characters.
+
+            **Image Editing:** Ask the chatbot to change a picture ("make the sky purple"). Attach the picture, reply to it, or just say which one you mean. Keep asking for changes and the bot keeps working on its latest version, or say an edit went wrong and it goes back to the one before.
+
+            **Daily Limit:** You get up to ${GEMINI_USER_DAILY_LIMITS.image} pictures a day, new ones and edits combined, and the count resets at midnight UTC. The whole server shares one allowance too, so it can run out sooner on a busy day. Either way, you can still make new pictures with a simpler model, but edits have to wait. If the month's allowance is gone, they wait until next month.
+
+            **Picture Memory (experimental):** The bot remembers pictures it has looked at or made, so you can ask about an older one ("find that cat in the party hat from last month") and keep changing it. It remembers what a picture showed, not the picture itself, so a deleted one can't be reopened. Pictures from before this update (v5.12.1) aren't covered, and nothing is remembered while you're in \`/incognito\`.
+        `,
+    note: `
+            Looking at pictures and editing them require a Gemini API key. If one isn't configured, the bot will let you know rather than pretending.
+
+            For image generation: the chatbot only triggers on direct, explicit requests to create an image, not casual mentions or metaphorical uses of "imagine."
         `
   },
   persona: {
