@@ -1,6 +1,6 @@
 const config = require("../../config.js");
 const logger = require("../logger");
-const { isSafeUrl } = require("../ssrf");
+const { fetchSafely } = require("../ssrf");
 const { CODES, summarizeFailure } = require("../toolErrors");
 
 const DOWNLOAD_TIMEOUT_MS = 20000;
@@ -22,19 +22,11 @@ async function readCapped(res, maxBytes) {
 }
 
 async function fetchMedia(url, { noun = "image", fallbackType = "image/jpeg", maxBytes = config.GEMINI_MEDIA_MAX_BYTES } = {}) {
-  const check = isSafeUrl(url);
-  if (!check.safe) {
-    logger.warn(`[Media] Blocked unsafe URL: ${url} (${check.reason})`);
-    return refusal(`the ${noun} URL is not allowed: ${check.reason}`, CODES.NOT_PERMITTED);
-  }
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-    if (res.url && res.url !== url) {
-      const redirect = isSafeUrl(res.url);
-      if (!redirect.safe) {
-        logger.warn(`[Media] Blocked redirect to unsafe URL: ${res.url} (${redirect.reason})`);
-        return refusal(`the ${noun} URL is not allowed: ${redirect.reason}`, CODES.NOT_PERMITTED);
-      }
+    const { res, blocked, target } = await fetchSafely(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    if (blocked) {
+      logger.warn(`[Media] Blocked unsafe URL: ${target} (${blocked})`);
+      return refusal(`the ${noun} URL is not allowed: ${blocked}`, CODES.NOT_PERMITTED);
     }
     if (!res.ok) {
       logger.warn(`[Media] Failed to fetch ${noun} (${res.status}): ${url}`);

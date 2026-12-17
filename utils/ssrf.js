@@ -1,3 +1,15 @@
+const dns = require("dns/promises");
+const { BlockList } = require("net");
+
+const MAX_REDIRECTS = 5;
+const PRIVATE_ADDRESSES = new BlockList();
+for (const [network, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]]) {
+  PRIVATE_ADDRESSES.addSubnet(network, prefix, "ipv4");
+}
+for (const [network, prefix] of [["::", 127], ["fc00::", 7], ["fe80::", 10]]) {
+  PRIVATE_ADDRESSES.addSubnet(network, prefix, "ipv6");
+}
+
 /**
  * Validate that a URL is safe to fetch — blocks private/internal IPs,
  * link-local addresses, and cloud metadata endpoints to prevent SSRF.
@@ -60,4 +72,26 @@ function isSafeUrl(url) {
   return { safe: true };
 }
 
-module.exports = { isSafeUrl };
+async function leadsToPrivateAddress(url) {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  const addresses = await dns.lookup(host, { all: true });
+  return addresses.some(({ address, family }) => PRIVATE_ADDRESSES.check(address, family === 6 ? "ipv6" : "ipv4"));
+}
+
+// Follows redirects by hand, because fetch would contact a private address before anyone could check it.
+async function fetchSafely(url, options = {}) {
+  let target = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const { safe, reason } = isSafeUrl(target);
+    if (!safe) return { blocked: reason, target };
+    if (await leadsToPrivateAddress(target)) return { blocked: "Private IP addresses are not allowed.", target };
+    const res = await fetch(target, { ...options, redirect: "manual" });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return { res };
+    await res.body?.cancel();
+    target = new URL(location, target).href;
+  }
+  throw new Error("The link redirected too many times.");
+}
+
+module.exports = { isSafeUrl, fetchSafely };

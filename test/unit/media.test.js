@@ -1,16 +1,21 @@
 jest.mock("../../utils/logger", () => ({ log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
+jest.mock("dns/promises", () => ({ lookup: jest.fn() }));
+
+const dns = require("dns/promises");
 const { fetchMedia } = require("../../utils/llm/media");
 const { CODES } = require("../../utils/toolErrors");
 
 const URL_OK = "https://cdn.discordapp.com/a.png";
 const realFetch = global.fetch;
 
-function respond(body, { headers = {}, status = 200, url = URL_OK } = {}) {
-  const res = new Response(body, { status, headers });
-  Object.defineProperty(res, "url", { value: url });
-  global.fetch = jest.fn().mockResolvedValue(res);
+function respond(body, { headers = {}, status = 200 } = {}) {
+  global.fetch = jest.fn().mockResolvedValue(new Response(body, { status, headers }));
 }
+
+beforeEach(() => {
+  dns.lookup.mockResolvedValue([{ address: "162.159.130.233", family: 4 }]);
+});
 
 afterEach(() => {
   global.fetch = realFetch;
@@ -33,9 +38,10 @@ describe("fetchMedia", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  test("blocks a redirect to an unsafe URL", async () => {
-    respond("secret", { url: "http://169.254.169.254/" });
+  test("blocks a redirect to an unsafe URL without following it", async () => {
+    respond(null, { status: 302, headers: { location: "http://169.254.169.254/" } });
     expect(await fetchMedia(URL_OK)).toMatchObject({ error_code: CODES.NOT_PERMITTED });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
   test("reports a failed download", async () => {
