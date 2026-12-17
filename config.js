@@ -338,7 +338,6 @@ const config = {
     chat: 0.75,
     perception: 1.00,
     voice: 0.50,
-    speech: 0.75,
   },
   GEMINI_BUDGET_PACING_FACTOR: 2,
   GEMINI_USER_DAILY_LIMITS: { image: 6, video: 5 },
