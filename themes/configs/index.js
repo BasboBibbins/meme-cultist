@@ -411,7 +411,7 @@ const themes = {
     500000, "<:miku:1250275823710113824>",
     { start: { month: 6, day: 9 }, end: { month: 6, day: 25 } },
     {
-      background:  path.join(BACKGROUND_BASE, "fwenCult.png"),
+      background:  path.join(BACKGROUND_BASE, "fwencult.png"),
       feltColor:   "rgba(48, 36, 54, 0.75)",
       feltDark:    "#1e1626",
       tableGreen:  "#2e2038",
