@@ -19,6 +19,7 @@ jest.mock("../../utils/logger", () => ({
 }));
 jest.mock("../../utils/messageArchive", () => ({
   searchFTS: (...a) => mockSearchHistory(...a),
+  isPictureRow: () => false,
   searchSemantic: jest.fn(() => []),
   searchSemanticFull: jest.fn(() => []),
 }));
@@ -131,9 +132,9 @@ describe("uncapped tools", () => {
     }
   });
 
-  test("only retrieval tools appear in the budget table", () => {
+  test("only tools the model tends to repeat appear in the budget table", () => {
     expect(Object.keys(TOOL_BUDGETS).sort()).toEqual(
-      ["lookup_kb", "recall_episode", "search_history", "web_search"],
+      ["lookup_kb", "recall_episode", "search_history", "view_image", "watch_video", "web_search"],
     );
   });
 });

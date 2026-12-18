@@ -211,6 +211,10 @@ describe("humanizeTool", () => {
     expect(humanizeTool("generate_image")).toBe("image request");
     expect(humanizeTool("some_future_tool")).toBe("lookup");
   });
+
+  test.each([["view_image", "I couldn't finish that picture check"], ["watch_video", "I couldn't finish that video"]])("%s reads as a noun in a sentence", (tool, sentence) => {
+    expect(describeToolFailure(CODES.TIMEOUT, tool).startsWith(`${sentence} `)).toBe(true);
+  });
 });
 
 describe("tool_budget_exhausted", () => {

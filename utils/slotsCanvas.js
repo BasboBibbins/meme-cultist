@@ -322,10 +322,10 @@ async function drawFrame(ctx, jackpotDisplay, activeLines, bet, isBonus, isFreeP
 
   // Bonus indicator
   if (isBonus || isFreePlay) {
-    ctx.font = "bold 14px Arial";
-    ctx.fillStyle = c.frameBronze;
+    ctx.font = "bold 12px Arial";
+    ctx.fillStyle = c.textWhite;
     ctx.textAlign = "center";
-    ctx.fillText(isFreePlay ? "DAILY FREE PLAY" : "\u2B50 BONUS FREE SPINS \u2B50", W / 2, FRAME_Y + FRAME_H + 22);
+    ctx.fillText(isFreePlay ? "DAILY FREE PLAY" : "BONUS FREE SPINS", W / 2, FRAME_Y + FRAME_H + 23);
   }
 
   // Payline indicators
@@ -412,7 +412,7 @@ function drawWinningLines(ctx, winResults, activeLines, theme, layout) {
 function drawResultText(ctx, totalWin, balance, isBonus, isFreePlay, bonusSpinsLeft, theme, layout) {
   const { W, H } = layout;
   const c = theme.colors;
-  const y = H - 42;
+  const y = H - (isBonus || isFreePlay ? 37 : 42);
   ctx.font = "bold 18px Arial";
   ctx.textAlign = "center";
   if (totalWin > 0) {
@@ -621,7 +621,7 @@ async function drawPaytable(jackpotDisplay, symbolTable, theme) {
   ctx.textBaseline = "middle";
   ctx.font = "bold 12px Arial";
   ctx.fillStyle = withAlpha(c.textPrimary || c.gold || "#ffd700", 0.95);
-  ctx.fillText("\uD83C\uDFB0 PROGRESSIVE JACKPOT", PT_W / 2, jackpotTop + 16);
+  ctx.fillText("PROGRESSIVE JACKPOT", PT_W / 2, jackpotTop + 16);
   ctx.font = "bold 20px Arial";
   ctx.fillStyle = c.textPrimary || c.gold || "#ffd700";
   ctx.fillText(jackpotDisplay, PT_W / 2, jackpotTop + jackpotH - 18);

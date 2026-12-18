@@ -25,7 +25,6 @@ function getTheme(themeId) {
   const slotsOv = config.overrides?.slots;
   if (!slotsOv?.frameColor)    colors.frameColor    = colors.gold;
   if (!slotsOv?.frameDarkColor) colors.frameDarkColor = colors.goldDark;
-  if (!slotsOv?.frameBronze)   colors.frameBronze   = colors.goldBronze;
   if (!slotsOv?.dividerColor)  colors.dividerColor  = colors.tableGreen;
 
   return {

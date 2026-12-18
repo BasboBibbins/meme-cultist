@@ -9,7 +9,11 @@ const { estimateCost, estimateTokenCount } = require("./cost");
 module.exports = {
   chat: router.chat,
   chatStream: router.chatStream,
+  isChatFallbackActive: router.isChatFallbackActive,
   describeImage: router.describeImage,
+  transcribeAudio: router.transcribeAudio,
+  watchVideo: router.watchVideo,
+  describeGif: router.describeGif,
   generateImage: router.generateImage,
   embed: router.embed,
   getCacheStats: router.getCacheStats,

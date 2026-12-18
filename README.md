@@ -2,7 +2,7 @@
 
 A Discord bot for the Meme Cult server. Has a full casino economy, an AI chatbot with persistent memory, music playback, and a bunch of fun/image commands.
 
-Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/) for the chatbot and [Google Gemini](https://ai.google.dev/) for image understanding and generation.
+Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/) for the chatbot and [Google Gemini](https://ai.google.dev/) for images, voice notes, and backup chat.
 
 ---
 
@@ -10,8 +10,11 @@ Built with discord.js v14, powered by [DeepSeek](https://api-docs.deepseek.com/)
 
 ### 🤖 Chatbot
 - AI conversations powered by DeepSeek, with per-channel and per-user persistent memory (rolling summaries + fact extraction)
-- Can see images you share (Gemini vision) and read web pages when you drop a link
-- Generate images via `/generate` or just ask in chat
+- Can see the images, GIFs, and stickers you share, watch YouTube links and video clips, listen to voice notes, and read web pages when you drop a link
+- Generate images via `/generate` or just ask in chat, then keep editing them in conversation
+- Reply to any message and it reads the conversation around it, so "do this again" or "what did we decide here?" just works
+- Ask about any channel you can see: "how was the raid last night?" or "how many times has Alex said bruh?"
+- Falls back to Gemini when DeepSeek is down, with all Gemini use held to a monthly budget
 - Streaming responses, bookmarks (📌 a message to pin a fact), and a self-critique pass to catch hallucinations
 - **Personas** — give the bot a custom character with `/persona`
 - **Knowledge base** — store and query channel-specific info with `/kb`
@@ -36,7 +39,7 @@ All games feed into `/stats` (per-game profit, biggest win/loss, etc.) and `/lea
 
 ### 🎨 Themes & Shop
 - Daily rotating shop with cosmetic items (seeded per-day, so everyone sees the same stock)
-- Themes in four tiers: **Colorway** (palette swap), **Styled** (one game reskinned), **Full** (everything), **Limited** (seasonal)
+- Themes in four tiers: **Colorway** (palette swap), **Styled** (palette and background), **Full** (plus custom slot symbols), **Limited** (seasonal)
 - Themes affect canvas renders for every game — felt, cards, dice, chips, the works
 
 ### 🎵 Music
@@ -69,7 +72,7 @@ Copy `.env.example` to `.env` and fill in what you need:
 ```env
 TOKEN=                    # Discord bot token (required)
 OPENAI_API_KEY=           # DeepSeek API key (required for chatbot)
-GEMINI_API_KEY=           # Google Gemini key (image vision + generation)
+GEMINI_API_KEY=           # Google Gemini key (images, video, voice notes, backup chat)
 YTDLP_COOKIES=            # Path to a cookies.txt for age-restricted YouTube videos (optional)
 GENIUS_API_KEY=           # Genius API for /lyrics (optional)
 GITHUB_TOKEN=             # GitHub token for /feedback issue creation (optional)
@@ -226,6 +229,7 @@ meme-cultist/
 │   └── nsfw/
 ├── utils/
 │   ├── llm/                  # Provider-agnostic LLM router + adapters (DeepSeek, Gemini, Cloudflare)
+│   ├── geminiBudget/         # Monthly Gemini spending caps
 │   ├── jobs/                 # Durable job queue
 │   ├── kb/                   # Knowledge base store + embeddings
 │   ├── messageArchive/       # Chatbot message archive + search

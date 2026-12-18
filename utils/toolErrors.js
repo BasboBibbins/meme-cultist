@@ -27,6 +27,7 @@ const CODES = {
   // used up its per-turn allowance of it. Never shown to a user.
   TOOL_BUDGET_EXHAUSTED: "tool_budget_exhausted",
   SEARCH_BUDGET_EXHAUSTED: "search_budget_exhausted",
+  GEMINI_BUDGET_EXHAUSTED: "gemini_budget_exhausted",
   UNKNOWN: "unknown",
 };
 
@@ -46,6 +47,7 @@ const CODE_META = {
   [CODES.EMPTY_RESULT]: { retryable: false, reason: "the lookup came back empty" },
   [CODES.TOOL_BUDGET_EXHAUSTED]: { retryable: false, reason: "that lookup was already used as much as it can be this turn" },
   [CODES.SEARCH_BUDGET_EXHAUSTED]: { retryable: false, reason: "web search is resting for now" },
+  [CODES.GEMINI_BUDGET_EXHAUSTED]: { retryable: false, reason: "that ability is resting until its allowance refills" },
   [CODES.UNKNOWN]: { retryable: true, reason: "something went wrong on the way" },
 };
 
@@ -123,6 +125,8 @@ function describeToolFailure(code, toolName) {
 
 const TOOL_NOUNS = {
   generate_image: "image request",
+  view_image: "picture check",
+  watch_video: "video",
   web_search: "web search",
   fetch_page: "page lookup",
   lookup_kb: "knowledge base lookup",

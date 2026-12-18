@@ -2,16 +2,20 @@ const { AttachmentBuilder } = require("discord.js");
 const { db: usersDb } = require("../database");
 const logger = require("./logger");
 const { getCurrentTopUsers, getAllTimeTopUsers } = require("./bank");
-const { generateImage, embed } = require("./llm");
+const { describeImage, generateImage, embed } = require("./llm");
 const { canGenerateImage } = require("./ratelimiter");
 const { isChatbotChannel, formatChatbotChannelMentions, isNsfwChannel } = require("./channels");
 const kbStore = require("./kb");
 const kbPreflight = require("./kb/preflight");
 const messageArchive = require("./messageArchive");
+const { reopenPictures } = require("./channelImages");
+const { describeAtAnySize } = require("./gifs");
+const { onePerMessage, isReopenable, madePictureText } = require("./pictureMemory");
+const { parseVideoLink, watch, partialNote } = require("./videos");
 const { getJackpot, MIN_BET: JACKPOT_MIN_BET, RATE: JACKPOT_RATE } = require("./jackpot");
 const { getDailyShopStock, nextShopResetEpoch, formatPrice } = require("./inventory");
 const explanations = require("./explanations");
-const { CURRENCY_NAME, REMINDER_MAX_ACTIVE_PER_USER, REMINDER_MAX_GROUP_SIZE, BRAVE_API_KEY, EPISODE_RECALL_MIN_SCORE, HISTORY_SEMANTIC_MIN_SCORE, HISTORY_SELF_WEIGHT, HISTORY_CONVERSATION_GAP_HOURS, KB_LEXICAL_FALLBACK_MIN_SCORE, KB_LOOKUP_TOTAL_CHARS } = require("../config.js");
+const { CURRENCY_NAME, REMINDER_MAX_ACTIVE_PER_USER, REMINDER_MAX_GROUP_SIZE, BRAVE_API_KEY, EPISODE_RECALL_MIN_SCORE, HISTORY_SEMANTIC_MIN_SCORE, HISTORY_SELF_WEIGHT, HISTORY_CONVERSATION_GAP_HOURS, KB_LEXICAL_FALLBACK_MIN_SCORE, KB_LOOKUP_TOTAL_CHARS, SERVER_SEARCH_ENABLED } = require("../config.js");
 const { buildFTSQueries, fuseRankings } = require("./ftsQuery");
 const { parseRange, groupConversations, selectConversations, pickRepresentative, coverageGaps, isoDate } = require("./historyTime");
 const config = require("../config.js");
@@ -24,6 +28,8 @@ const episodes = require("./episodes");
 const kbProposals = require("./kbProposals");
 const { CODES: TOOL_ERROR_CODES, normalizeToolError, decorateToolError } = require("./toolErrors");
 const webSearchBudget = require("./webSearchBudget");
+const { searchServer } = require("./serverSearch");
+const { isArchiveOptedOut } = require("./incognito");
 
 // Tool definitions for DeepSeek function calling
 const SIDE_EFFECT_TOOLS = new Set(["generate_image", "set_reminder", "propose_kb_entry", "set_directive", "remove_directive"]);
@@ -45,6 +51,8 @@ const TOOL_BUDGETS = {
   lookup_kb: 2,
   recall_episode: 2,
   web_search: 2,
+  view_image: 2,
+  watch_video: 1,
 };
 
 // Read off the config object rather than a destructured constant so the switch
@@ -148,12 +156,13 @@ const TOOLS = [
     function: {
       name: "generate_image",
       description:
-        "Generate a brand-new image from a text prompt and attach it to your reply. " +
-        "CALL THIS TOOL whenever the user explicitly asks you to make, create, generate, draw, paint, render, or design an image/picture/drawing/meme/artwork/poster. " +
+        "Generate a brand-new image from a text prompt, or edit an existing one, and attach it to your reply. " +
+        "CALL THIS TOOL whenever the user explicitly asks you to make, create, generate, draw, paint, render, or design an image/picture/drawing/meme/artwork/poster, " +
+        "or to change, restyle, add to, or remove something from a picture in the conversation (set image to its id). " +
         "This includes requests like: 'draw me a cat', 'make an image of a sunset', 'generate a meme about X', 'can you create a picture of Y?', 'render a dragon'. " +
         "IMPORTANT: You CANNOT create images yourself — you MUST use this tool to produce them. Never claim you generated or attached an image without calling this tool first. " +
         "You MUST call this tool. Never type '[Attached: image file]' or any similar text instead of using the tool. " +
-        "Do NOT call for: metaphorical 'imagine/picture this', discussing existing images, describing visuals, or reacting to images the user already shared.",
+        "Do NOT call for: metaphorical 'imagine/picture this', discussing existing images, describing visuals, or reacting to images the user already shared without asking you to change them.",
       parameters: {
         type: "object",
         properties: {
@@ -161,10 +170,52 @@ const TOOLS = [
             type: "string",
             description:
               "The user's image request, rewritten as a detailed visual description. " +
-              "Include subject, style, setting, composition, and mood."
+              "Include subject, style, setting, composition, and mood. " +
+              "When editing, describe only the change to make and what must stay the same. " +
+              "The editor sees the picture but not the conversation, so spell out what words like 'it' or 'more' refer to."
+          },
+          image: {
+            type: "string",
+            description: "To change an existing picture, its id from the [Images] block. Leave it out to make a brand-new picture."
           }
         },
         required: ["prompt"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "view_image",
+      description:
+        "Look at a picture from the [Images] block again to answer something about it. " +
+        "CALL THIS TOOL when the user talks about a picture you have not looked at yet, or asks for a detail (text, colors, who or what is where) that you were not already told. " +
+        "Do NOT call it for a picture attached to the current message unless the [Perception] block leaves the question open.",
+      parameters: {
+        type: "object",
+        properties: {
+          image: { type: "string", description: "The picture's id from the [Images] block." },
+          question: { type: "string", description: "What you want to know about the picture, as a full question." }
+        },
+        required: ["image", "question"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "watch_video",
+      description:
+        "Watch a YouTube video, or a direct link to an mp4, webm, or mov file, to answer something about it. " +
+        "CALL THIS TOOL when the user asks about a moment, quote, or detail you were not already told, or about a video linked earlier that you have not watched. " +
+        "Do NOT call it for a video already covered by the [Perception] block, or for links the user is not asking about.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "The video's link. For YouTube, add &t=SECONDS to start later; you see up to 10 minutes from there." },
+          question: { type: "string", description: "What you want to know about the video, as a full question." }
+        },
+        required: ["url", "question"]
       }
     }
   },
@@ -264,11 +315,14 @@ const TOOLS = [
     function: {
       name: "search_history",
       description:
-        "Keyword + semantic search of this channel's full past message history, optionally limited to a time period. " +
+        "Search past messages, optionally by person and time period. scope 'channel' searches this channel by keyword and meaning. " +
+        "scope 'server' searches every channel the people here can see: use it for anything said or done elsewhere, 'every chat', or a server event you did not see. " +
+        "To count how often a word was said, set count and put only that word in query. " +
         "Call AT MOST ONCE per turn with a single, comprehensive call. If results are empty or thin, synthesize from what is returned. Do NOT retry with re-phrasings. " +
+        "It also finds older pictures, shared by people or made by you, by what they show. A hit with picture_ids can be passed to view_image or generate_image; cite it so the user can open it. " +
         "Hits with from_you: true are your own earlier replies, not something a user said. " +
         "For time questions, compute after/before as ISO dates from the [Now] block (before is exclusive): " +
-        "'last week' = the previous Monday to Sunday, 'recently' = the last 7 days, 'in 2025' = after 2025-01-01, before 2026-01-01. " +
+        "'last night' = after yesterday's date, 'last week' = the previous Monday to Sunday, 'recently' = the last 7 days, 'in 2025' = after 2025-01-01, before 2026-01-01. " +
         "With no query, it summarizes the period as conversations with sample highlights. " +
         "order 'oldest' with no query and no dates answers 'what was our first conversation'. " +
         "With a query and dates, mentions.count answers 'was X ever mentioned'. " +
@@ -276,9 +330,12 @@ const TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "What to find. Omit to summarize a period instead of searching it." },
-          after: { type: "string", description: "Inclusive start, ISO date (YYYY-MM-DD) in UTC." },
-          before: { type: "string", description: "Exclusive end, ISO date (YYYY-MM-DD) in UTC." },
+          query: { type: "string", description: "The few words the messages themselves would contain. Who wrote them goes in user, never here. Omit to summarize a period instead of searching it." },
+          scope: { type: "string", enum: ["channel", "server"], description: "channel (default), or server for all channels." },
+          user: { type: "string", description: "Only messages written by this person (ID or name). Always set it for 'did X say' or 'what did X say'." },
+          count: { type: "boolean", description: "true for 'how many times'. Returns an exact count." },
+          after: { type: "string", description: "Inclusive start, ISO date (YYYY-MM-DD) in UTC. Always set it when they name a time, like last night." },
+          before: { type: "string", description: "Exclusive end, ISO date (YYYY-MM-DD) in UTC. Leave out for 'last night' and 'yesterday', which run past midnight UTC." },
           order: { type: "string", enum: ["relevance", "oldest", "newest"], description: "relevance (default), or oldest/newest for first or latest occurrences." },
           limit: { type: "integer", description: "Results, or conversations when summarizing a period (default 5, max 10)." }
         },
@@ -670,6 +727,24 @@ async function handleGetBotInfo(args, message, client) {
   };
 }
 
+function pickImage(tool, id, toolCtx) {
+  const images = toolCtx?.images ?? [];
+  const found = images.find(image => image.id === id);
+  if (found) return found;
+  if (images.length === 0) {
+    return {
+      ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.NOT_FOUND }),
+      error: "There is no recent picture in this conversation. Look for an older one with search_history, or ask the user to attach one or reply to it.",
+    };
+  }
+  return {
+    ...normalizeToolError(tool, null, { code: TOOL_ERROR_CODES.INVALID_INPUT }),
+    error: "That is not one of the pictures in this conversation.",
+    retryable: true,
+    guidance: `Call the tool again with one of these ids: ${images.map(image => image.id).join(", ")}. If none is the one they mean, look for it with search_history or ask the user to reply to the picture.`,
+  };
+}
+
 async function handleGenerateImage(args, message, client, toolCtx) {
   if (!isChatbotChannel(message.channelId, message.channel?.parentId)) {
     const mentions = formatChatbotChannelMentions(client);
@@ -681,6 +756,8 @@ async function handleGenerateImage(args, message, client, toolCtx) {
   if (!args?.prompt) {
     return normalizeToolError("generate_image", "Missing required 'prompt' argument.", { code: TOOL_ERROR_CODES.INVALID_INPUT });
   }
+  const source = args.image ? pickImage("generate_image", args.image, toolCtx) : null;
+  if (source?.error) return source;
   const rateCheck = canGenerateImage(message.author.id);
   if (!rateCheck.allowed) {
     return {
@@ -689,21 +766,42 @@ async function handleGenerateImage(args, message, client, toolCtx) {
     };
   }
   try {
-    const { buffer, mimeType } = await generateImage({ prompt: args.prompt });
+    const { buffer, mimeType } = await generateImage({ prompt: args.prompt, imageUrl: source?.url ?? null, userId: message.author.id });
+    const requestedBy = message.member?.displayName ?? message.author.username;
     if (toolCtx) {
       const ext = mimeType?.includes("png") ? "png" : "jpg";
       toolCtx.pendingAttachments.push(
-        new AttachmentBuilder(buffer).setName(`generated.${ext}`)
+        new AttachmentBuilder(buffer).setName(`generated.${ext}`).setDescription(madePictureText([{ ...args, requestedBy }], toolCtx.images))
       );
     }
     return {
       success: true,
+      requested_by: requestedBy,
       message: "Image generated. It will be attached to your message automatically. Simply reply naturally. Do not describe the image or include any attachment markup."
     };
   } catch (err) {
-    logger.error(`[generate_image] ${err.message}`);
-    return normalizeToolError("generate_image", err);
+    logger.error(`[generate_image] ${err?.message ?? err}`);
+    const failure = normalizeToolError("generate_image", err, { code: err?.toolErrorCode });
+    return err?.userMessage ? { ...failure, error: err.userMessage } : failure;
   }
+}
+
+async function handleViewImage(args, message, client, toolCtx) {
+  const picture = pickImage("view_image", args.image, toolCtx);
+  if (picture.error) return picture;
+  const seen = picture.clip
+    ? await describeAtAnySize({ ...picture.clip, kind: "gif" }, args.question)
+    : await describeImage({ imageUrls: [picture.url], userHint: args.question });
+  if (seen.error) return { ...normalizeToolError("view_image", null, { code: seen.error_code }), error: seen.error };
+  return { what_you_see: seen.description };
+}
+
+async function handleWatchVideo(args, message) {
+  const video = parseVideoLink(args.url);
+  if (!video) return { ...normalizeToolError("watch_video", null, { code: TOOL_ERROR_CODES.INVALID_INPUT }), error: "Only YouTube links and direct links to a video file can be watched." };
+  const seen = await watch(video, { question: args.question, userId: message.author.id });
+  if (seen.error) return { ...normalizeToolError("watch_video", null, { code: seen.error_code }), error: seen.error };
+  return { video: seen.name ?? undefined, what_you_saw: seen.description, note: partialNote(seen, video) || undefined };
 }
 
 async function handleSetReminder(args, message, client, toolCtx) {
@@ -848,6 +946,8 @@ async function handleLookupKb(args, message, client) {
 const HISTORY_CANDIDATES = 30;
 const HISTORY_EDGE_ROWS = 400;
 const HISTORY_HIGHLIGHTS = 3;
+const HISTORY_PICTURE_CHARS = 600;
+const PICTURE_WORDS = /\b(pics?|pictures?|photos?|images?|pfp|screenshots?|drawings?|drew|drawn|gifs?)\b/i;
 
 // Tight AND matches first; OR only tops up, since any single shared word satisfies it.
 function historyKeywordHits(channelId, queries, range) {
@@ -866,7 +966,7 @@ function historyAuthorName(authorId, message, client) {
     || "unknown user";
 }
 
-function formatHistoryHit(row, message, client, maxLen = 300) {
+function formatHistoryHit(row, message, client, maxLen = messageArchive.isPictureRow(row) ? HISTORY_PICTURE_CHARS : 300) {
   return {
     message_id: row.message_id,
     author: historyAuthorName(row.author_id, message, client),
@@ -887,7 +987,20 @@ function invalidHistoryArgs(detail) {
   };
 }
 
-async function searchHistoryByQuery(channelId, query, { range, order, limit }, message, client) {
+async function attachPictures(results, rows, message, client, toolCtx) {
+  const pictureHits = results.filter((_, i) => isReopenable(rows[i]));
+  if (pictureHits.length === 0) return;
+  const images = await reopenPictures(pictureHits.map(hit => hit.message_id), message.channel, client);
+  const known = new Set(toolCtx?.images?.map(image => image.id));
+  toolCtx?.images?.push(...images.filter(image => !known.has(image.id)));
+  for (const hit of pictureHits) {
+    const ids = images.filter(image => image.messageId === hit.message_id).map(image => image.id);
+    if (ids.length > 0) hit.picture_ids = ids;
+    else hit.picture_note = "Only the description is available, so this picture cannot be viewed or changed now.";
+  }
+}
+
+async function searchHistoryByQuery(channelId, query, { range, order, limit }, message, client, toolCtx) {
   const queries = buildFTSQueries(query);
   const selfId = client?.user?.id;
   let ranked;
@@ -895,10 +1008,10 @@ async function searchHistoryByQuery(channelId, query, { range, order, limit }, m
 
   if (order !== "relevance") {
     // Time-ordered answers need every keyword match in date order; semantic top-N is not exhaustive over time.
-    const strict = queries ? messageArchive.searchFTS(channelId, queries.all, limit, { range, order }) : [];
+    const strict = queries ? messageArchive.searchFTS(channelId, queries.all, limit * 2, { range, order }) : [];
     ranked = strict.length > 0 || !queries || queries.tokens.length === 1
       ? strict
-      : messageArchive.searchFTS(channelId, queries.any, limit, { range, order });
+      : messageArchive.searchFTS(channelId, queries.any, limit * 2, { range, order });
   } else {
     const keywordHits = historyKeywordHits(channelId, queries, range);
     let semanticHits = [];
@@ -910,13 +1023,15 @@ async function searchHistoryByQuery(channelId, query, { range, order, limit }, m
       logger.warn(`[search_history] Semantic search unavailable, using keywords only: ${err.message}`);
     }
     ranked = fuseRankings([keywordHits, semanticHits], {
-      limit,
-      weightFor: (row) => (row.author_id === selfId ? HISTORY_SELF_WEIGHT : 1),
+      limit: limit * 2,
+      weightFor: (row) => (row.author_id === selfId && !messageArchive.isPictureRow(row) ? HISTORY_SELF_WEIGHT : 1),
     });
-    totalMatches = new Set([...keywordHits, ...semanticHits].map(r => r.id)).size;
+    totalMatches = new Set([...keywordHits, ...semanticHits].map(r => r.message_id)).size;
   }
+  ranked = onePerMessage(ranked).slice(0, limit);
 
   const out = { results: ranked.map((r, i) => ({ result_index: i + 1, ...formatHistoryHit(r, message, client) })) };
+  await attachPictures(out.results, ranked, message, client, toolCtx);
   if (queries && (range || order !== "relevance")) {
     const mentions = messageArchive.countFTS(channelId, queries.all, range);
     out.mentions = {
@@ -951,14 +1066,14 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   const chunks = new Map(messageArchive.getChunksByIds(shown.flat().map(r => r.id)).map(r => [r.id, r]));
 
   const conversations = shown.map(group => {
-    const rows = group.map(r => chunks.get(r.id)).filter(Boolean);
+    const rows = onePerMessage(group.map(r => chunks.get(r.id)).filter(Boolean));
     const first = group[0].created_at;
     const last = group[group.length - 1].created_at;
     return {
       started: `<t:${Math.floor(first / 1000)}:f>`,
       date: isoDate(first),
       duration_minutes: Math.round((last - first) / 60000),
-      message_count: group.length,
+      message_count: onePerMessage(group).length,
       participants: [...new Set(group.map(r => historyAuthorName(r.author_id, message, client)))],
       highlights: pickRepresentative(rows, HISTORY_HIGHLIGHTS, client?.user?.id).map(r => formatHistoryHit(r, message, client, 200)),
     };
@@ -967,7 +1082,7 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   const out = {
     conversations,
     total_conversations: range ? allGroups.length : undefined,
-    total_messages: range ? index.length : undefined,
+    total_messages: range ? onePerMessage(index).length : undefined,
     note: conversations.length === 0
       ? "No messages in this channel's history for that period. Say you have no record of it, not that nothing happened."
       : "Summarize these conversations in your own words. Highlights are samples chosen to represent each conversation, not full transcripts.",
@@ -983,21 +1098,46 @@ function browseHistory(channelId, { range, order, limit }, message, client) {
   return out;
 }
 
-async function handleSearchHistory(args, message, client) {
+async function searchBeyondArchive(args, options, message, client) {
+  let authorId = null;
+  if (args.user) {
+    const named = args.user.replace(/[<@!>[\]]/g, "").replace(/^user_(?=\d+$)/, "").trim();
+    const member = /^(me|myself)$/i.test(named) ? message.member : await resolveMember(named, message.guild);
+    authorId = member?.id ?? (/^\d{17,20}$/.test(named) ? named : null);
+    if (!authorId) {
+      return { ...normalizeToolError("search_history", null, { code: TOOL_ERROR_CODES.NOT_FOUND }), error: `Nobody here goes by "${named}". Ask who they mean.` };
+    }
+    if (await isArchiveOptedOut(authorId, message.channelId)) {
+      return { ...normalizeToolError("search_history", null, { code: TOOL_ERROR_CODES.NOT_PERMITTED }), error: "That person's messages are kept out of your memory by their privacy settings, so you can't look them up." };
+    }
+  }
+  return searchServer({ ...options, authorId, count: args.count, scope: args.scope === "server" ? "server" : "channel" }, message, client);
+}
+
+async function handleSearchHistory(args, message, client, toolCtx) {
   const channelId = message.channelId;
   const query = typeof args?.query === "string" ? args.query.trim() : "";
   const order = args?.order || "relevance";
   const limit = Math.min(Math.max(args?.limit || 5, 1), 10);
   const range = parseRange(args || {});
   if (range?.error) return invalidHistoryArgs(range.error);
-  if (!query && !range && order === "relevance") {
+  if (!query && !range && !args?.user && order === "relevance") {
     return invalidHistoryArgs("Provide a query, a date range with after and/or before, or order set to oldest or newest.");
   }
 
   try {
+    const beyondArchive = () => searchBeyondArchive(args, { query, range, order, limit }, message, client);
+    const asksBeyond = SERVER_SEARCH_ENABLED && Boolean(args?.scope === "server" || args?.user || args?.count);
+    // Only the archive knows what a picture showed, so it goes first however the search was scoped.
+    const aboutPicture = query && !args?.count && PICTURE_WORDS.test(`${query} ${message.content ?? ""}`);
+    if (asksBeyond && !aboutPicture) return await beyondArchive();
     const out = query
-      ? await searchHistoryByQuery(channelId, query, { range, order, limit }, message, client)
+      ? await searchHistoryByQuery(channelId, query, { range, order, limit }, message, client, toolCtx)
       : browseHistory(channelId, { range, order, limit }, message, client);
+    // Outside the chatbot channels the archive holds nothing but pictures the bot made.
+    const unarchived = message.channel && !isChatbotChannel(channelId, message.channel.parentId);
+    if (SERVER_SEARCH_ENABLED && unarchived && !(out.results ?? out.conversations).length) return await beyondArchive();
+    if (asksBeyond && !out.results.some(r => r.picture_ids || r.picture_note)) return await beyondArchive();
 
     if (range) {
       const bounds = messageArchive.getBounds(channelId);
@@ -1622,6 +1762,8 @@ const TOOL_HANDLERS = {
   get_user_info: handleGetUserInfo,
   get_bot_info: handleGetBotInfo,
   generate_image: handleGenerateImage,
+  view_image: handleViewImage,
+  watch_video: handleWatchVideo,
   set_reminder: handleSetReminder,
   lookup_kb: handleLookupKb,
   search_history: handleSearchHistory,

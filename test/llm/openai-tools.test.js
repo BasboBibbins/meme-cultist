@@ -181,12 +181,12 @@ async function run() {
     const originalEmbed = require("../../utils/llm/adapters/cloudflare").embedText;
     try {
       require("../../utils/messageArchive").searchFTS = () => [
-        { id: 1, author_id: "u1", content: "pizza time", created_at: 1000, rank: 2.0 },
-        { id: 2, author_id: "u1", content: "sushi time", created_at: 1000, rank: 2.1 },
+        { id: 1, message_id: "m1", author_id: "u1", content: "pizza time", created_at: 1000, rank: 2.0 },
+        { id: 2, message_id: "m2", author_id: "u1", content: "sushi time", created_at: 1000, rank: 2.1 },
       ];
       require("../../utils/llm/adapters/cloudflare").embedText = async () => ({ embedding: new Float32Array([1, 0, 0]) });
       require("../../utils/messageArchive").searchSemanticFull = () => [
-        { id: 2, author_id: "u1", content: "sushi time", created_at: 1000, score: 0.95 },
+        { id: 2, message_id: "m2", author_id: "u1", content: "sushi time", created_at: 1000, score: 0.95 },
       ];
       const result = await tools.executeToolCall(
         { function: { name: "search_history", arguments: '{"query":"food"}' } },

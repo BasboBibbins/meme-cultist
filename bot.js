@@ -7,17 +7,22 @@ const { Player, GuildQueueEvent, TrackSkipReason, useMainPlayer } = require("dis
 const { YoutubeiExtractor } = require("discord-player-youtubei");
 const { GatewayIntentBits, Events, Client, Collection, InteractionType, Partials, REST, Routes, MessageFlags } = require("discord.js");
 const { initDB, db, applyCommandStatsResets, addNewDBUser } = require("./database");
-const { GUILD_ID, CLIENT_ID, CHATBOT_ENABLED, CHATBOT_LOCAL, BANNED_ROLE, APRIL_FOOLS_MODE, TESTING_ROLE, TESTING_MODE, OWNER_ID, FACTS_INTERVAL, SUMMARY_INTERVAL, OOC_PREFIX, EMBED_JOB_MAX_ATTEMPTS, PROVIDER_PROBE_INTERVAL_MIN, ARCHIVE_COMPACTION_ENABLED } = require("./config.js");
+const { GUILD_ID, CLIENT_ID, CHATBOT_ENABLED, CHATBOT_LOCAL, BANNED_ROLE, APRIL_FOOLS_MODE, TESTING_ROLE, TESTING_MODE, OWNER_ID, FACTS_INTERVAL, SUMMARY_INTERVAL, OOC_PREFIX, EMBED_JOB_MAX_ATTEMPTS, PROVIDER_PROBE_INTERVAL_MIN, ARCHIVE_COMPACTION_ENABLED, PERCEPTION_MAX_IMAGES } = require("./config.js");
 const { trackStart, trackEnd, teardownPanel } = require("./utils/musicPlayer");
 const { welcome, goodbye } = require("./utils/welcome");
 const { interest } = require("./utils/bank");
 const { hauntIfPossessed, registerPrankJobs, restorePossessions } = require("./utils/trickOrTreatPranks");
-const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception } = require("./utils/openai");
+const { handleBotMessage, deleteThreadContext, addNewThreadContext, getValidMessages, recordPerception, archivePicture, isArchiveOptedOut } = require("./utils/openai");
 const cacheDiag = require("./utils/cacheDiag");
 const loopLag = require("./utils/loopLag");
 const { summarizeFailure } = require("./utils/toolErrors");
-const { describeImage } = require("./utils/llm");
+const { describeImage, transcribeAudio } = require("./utils/llm");
+const { findAudioAttachment, rememberVoiceNote } = require("./utils/voiceNotes");
+const { sharedPictureText, sharedVideoText } = require("./utils/pictureMemory");
+const { findGifs, pictureBehindLink, seeGifs } = require("./utils/gifs");
+const { findVideo, videoBehindLink, watch, videoContext } = require("./utils/videos");
 const { extractFirstUrl, fetchPageText } = require("./utils/urlContext");
+const { keepTyping } = require("./utils/typing");
 const { isChatbotChannel, formatChatbotChannelMentions } = require("./utils/channels");
 const { initJackpot, addJackpotInterest } = require("./utils/jackpot");
 const moment = require("dayjs");
@@ -95,6 +100,11 @@ const dailyJob = schedule.scheduleJob("0 0 0 * * *", async () => { // 12:00 AM e
   } catch (err) {
     logger.warn(`[MessageArchive] Daily prune failed: ${err.message}`);
   }
+  try {
+    require("./utils/geminiBudget").pruneOldUserUsage();
+  } catch (err) {
+    logger.warn(`[GeminiBudget] Daily prune failed: ${err.message}`);
+  }
 });
 
 client.slashcommands = new Collection();
@@ -111,6 +121,7 @@ client.pokerTables = new Map();
 client.immediateFactsDebounce = new Map();
 client.toolCallHistory = new Map();
 client.perceptionCache = new Map();
+client.recalledPictures = new Map();
 client.possessed = new Map();
 
 if (!fs.existsSync("./db/users.sqlite")) {
@@ -791,26 +802,94 @@ if (DELETE_SLASH) {
       }
     }
 
+    let stopTyping = null;
+    const showTyping = () => {
+      stopTyping = stopTyping ?? keepTyping(message.channel);
+    };
+
     // Perception must never abort the turn: a failure here still has to reach
     // handleBotMessage as [VISION/LINK UNAVAILABLE] so the bot explains itself
     // instead of going silent. The finally also has to cover this block, or a
     // throw would leak the user's chat-turn slot and lock them out.
     try {
       let extraContext = null;
-      const imageAttachment = message.attachments.find(a => a.contentType?.startsWith("image/"));
-      if (imageAttachment) {
-        message.channel.sendTyping().catch(() => {});
-        const displayName = message.member?.displayName || message.author.username;
-        let result;
+      const displayName = message.member?.displayName || message.author.username;
+      const clip = findAudioAttachment(message);
+      let audioContext = null;
+      if (clip) {
+        showTyping();
+        let heard;
         try {
-          result = await describeImage({ imageUrl: imageAttachment.url, userHint: message.content || null });
+          heard = await transcribeAudio({ audioUrl: clip.url, seconds: clip.duration });
+          if (heard.transcript) {
+            const persist = isChatbotChannelResult && !(await isArchiveOptedOut(message.author.id, message.channel.id));
+            rememberVoiceNote(message, heard.transcript, { persist });
+          }
         } catch (err) {
           const { code, reason } = summarizeFailure(err);
-          logger.error(`[Perception] describeImage threw (${code}): ${err.message}`);
-          result = { error: `vision is unavailable right now — ${reason}` };
+          logger.error(`[Perception] transcribeAudio threw (${code}): ${err?.message ?? err}`);
+          heard = { error: reason };
+        }
+        if (heard.error) {
+          audioContext = `[AUDIO UNAVAILABLE: ${displayName} shared audio but you could not hear it]\nReason: ${heard.error}\nTell the user you couldn't hear it and briefly say why, in your own words. Do NOT pretend to have heard it, and do NOT quote error text, status codes, or service names.`;
+        } else {
+          audioContext = `[Audio you just heard from ${displayName}]\n${heard.tone}${heard.transcript ? "" : "\nNobody speaks in it."}`;
+          if (!heard.transcript) {
+            recordPerception(client, message.channel.id, {
+              messageId: message.id,
+              authorId: message.author.id,
+              authorName: displayName,
+              kind: "audio",
+              text: heard.tone,
+              at: message.createdTimestamp,
+            });
+          }
+        }
+      }
+
+      const ownWords = message.content?.replace(/https?:\/\/\S+/g, "").trim() || null;
+      let gifBlock = null;
+      const lookAtGifs = async (items) => {
+        showTyping();
+        const { block, summary, toArchive } = await seeGifs(items, { displayName, question: ownWords });
+        if (summary) {
+          recordPerception(client, message.channel.id, {
+            messageId: message.id,
+            authorId: message.author.id,
+            authorName: displayName,
+            kind: "gif",
+            text: summary,
+            at: message.createdTimestamp,
+          });
+        }
+        if (toArchive && isChatbotChannelResult) {
+          archivePicture(message.channel.id, {
+            messageId: message.id,
+            ownerId: message.author.id,
+            content: sharedPictureText(toArchive, message.content),
+            createdAt: message.createdTimestamp,
+          }).catch(err => logger.error(`[Archive] Could not store a shared GIF: ${err.message}`));
+        }
+        return block;
+      };
+      const gifs = await findGifs(message);
+      if (gifs.length > 0) gifBlock = await lookAtGifs(gifs);
+
+      const imageUrls = [...message.attachments.values()].filter(a => a.contentType?.startsWith("image/") && a.contentType !== "image/gif").map(a => a.url);
+      if (imageUrls.length > 0) {
+        showTyping();
+        let result;
+        try {
+          result = await describeImage({ imageUrls: imageUrls.slice(0, PERCEPTION_MAX_IMAGES), userHint: message.content || null });
+        } catch (err) {
+          const { code, reason } = summarizeFailure(err);
+          logger.error(`[Perception] describeImage threw (${code}): ${err?.message ?? err}`);
+          result = { error: `vision is unavailable right now, ${reason}` };
         }
         if (result?.description) {
-          extraContext = `[Image you are currently looking at, shared by ${displayName}]\n${result.description}`;
+          const unseen = (result.skipped || 0) + Math.max(0, imageUrls.length - PERCEPTION_MAX_IMAGES);
+          const label = imageUrls.length > 1 ? "Images you are currently looking at" : "Image you are currently looking at";
+          extraContext = `[${label}, shared by ${displayName}]\n${result.description}${unseen > 0 ? `\nYou could not see ${unseen} more of the pictures they sent. Say so if it matters.` : ""}`;
           recordPerception(client, message.channel.id, {
             messageId: message.id,
             authorId: message.author.id,
@@ -819,13 +898,57 @@ if (DELETE_SLASH) {
             text: result.description,
             at: message.createdTimestamp,
           });
+          if (isChatbotChannelResult) {
+            archivePicture(message.channel.id, {
+              messageId: message.id,
+              ownerId: message.author.id,
+              content: sharedPictureText(result.description, message.content),
+              createdAt: message.createdTimestamp,
+            }).catch(err => logger.error(`[Archive] Could not store a shared picture: ${err.message}`));
+          }
         } else if (result?.error) {
-          extraContext = `[VISION UNAVAILABLE — ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
+          extraContext = `[VISION UNAVAILABLE: ${displayName} shared an image but you cannot see it]\nReason: ${result.error}\nTell the user you couldn't see the image and briefly say why, in your own words. Do NOT pretend to see it, and do NOT quote error text, status codes, or service names.`;
         }
-      } else {
+      }
+
+      const seeVideo = async (video) => {
+        showTyping();
+        let seen;
+        try {
+          seen = await watch(video, { question: ownWords, userId: message.author.id });
+        } catch (err) {
+          const { code, reason } = summarizeFailure(err);
+          logger.error(`[Perception] watch threw (${code}): ${err?.message ?? err}`);
+          seen = { error: reason };
+        }
+        if (seen.notVideo) return null;
+        if (seen.description) {
+          recordPerception(client, message.channel.id, {
+            messageId: message.id,
+            authorId: message.author.id,
+            authorName: displayName,
+            kind: "video",
+            text: `${seen.name ? `${seen.name}. ` : ""}${seen.description}`,
+            at: message.createdTimestamp,
+          });
+          if (isChatbotChannelResult) {
+            archivePicture(message.channel.id, {
+              messageId: message.id,
+              ownerId: message.author.id,
+              content: sharedVideoText(seen, message.content),
+              createdAt: message.createdTimestamp,
+            }).catch(err => logger.error(`[Archive] Could not store a shared video: ${err.message}`));
+          }
+        }
+        return videoContext(seen, video, displayName);
+      };
+      const video = findVideo(message);
+      let videoBlock = video ? await seeVideo(video) : null;
+
+      if (imageUrls.length === 0 && !videoBlock && !gifBlock) {
         const url = extractFirstUrl(message.content);
         if (url) {
-          message.channel.sendTyping().catch(() => {});
+          showTyping();
           let page;
           try {
             page = await fetchPageText(url);
@@ -834,6 +957,10 @@ if (DELETE_SLASH) {
             logger.error(`[Perception] fetchPageText threw (${code}): ${err.message}`);
             page = { url, error: `the page could not be loaded — ${reason}` };
           }
+          const embedded = await videoBehindLink(message, page);
+          if (embedded) videoBlock = await seeVideo(embedded);
+          const late = embedded || page?.text ? [] : pictureBehindLink(message, page);
+          if (late.length > 0) gifBlock = await lookAtGifs(late);
           if (page?.text) {
             extraContext = `[Webpage you are currently reading: ${page.url}]\n${page.title ? `Title: ${page.title}\n` : ""}${page.text}`;
             recordPerception(client, message.channel.id, {
@@ -844,11 +971,14 @@ if (DELETE_SLASH) {
               text: `${page.title ? `${page.title} — ` : ""}${page.text}`,
               at: message.createdTimestamp,
             });
-          } else if (page?.error) {
+          } else if (page?.error && !videoBlock && !gifBlock) {
             extraContext = `[LINK UNAVAILABLE — ${page.url} could not be loaded]\nReason: ${page.error}\nTell the user you couldn't open the link and briefly say why, in your own words. Do NOT pretend to have read it, and do NOT quote error text, status codes, or service names.`;
           }
         }
       }
+
+      extraContext = [audioContext, extraContext, gifBlock, videoBlock].filter(Boolean).join("\n\n") || null;
+      stopTyping?.();
 
       if (isChatbotChannelResult && !APRIL_FOOLS_MODE) {
         await handleBotMessage(client, message, null, null, false, extraContext);
@@ -856,6 +986,7 @@ if (DELETE_SLASH) {
         await handleBotMessage(client, message, null, null, true, extraContext);
       }
     } finally {
+      stopTyping?.();
       if (isChatbotChannelResult) {
         rateLimiter.endChatTurn(message.author.id);
       }

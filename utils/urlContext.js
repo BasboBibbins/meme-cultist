@@ -1,6 +1,6 @@
 const cheerio = require("cheerio");
 const logger = require("./logger");
-const { isSafeUrl } = require("./ssrf");
+const { fetchSafely } = require("./ssrf");
 
 const URL_REGEX = /(https?:\/\/[^\s<>"']+)/i;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -15,25 +15,16 @@ async function fetchPageText(url, maxChars = 4000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const urlCheck = isSafeUrl(url);
-    if (!urlCheck.safe) {
-      logger.debug(`[urlContext] blocked unsafe URL: ${url} (${urlCheck.reason})`);
-      return { url, error: urlCheck.reason };
-    }
-    const res = await fetch(url, {
+    const { res, blocked, target } = await fetchSafely(url, {
       headers: {
         "user-agent": "meme-cultist/1.0",
         "accept": "text/html,application/xhtml+xml"
       },
-      redirect: "follow",
       signal: controller.signal
     });
-    if (res.url && res.url !== url) {
-      const redirectCheck = isSafeUrl(res.url);
-      if (!redirectCheck.safe) {
-        logger.debug(`[urlContext] blocked redirect to unsafe URL: ${res.url} (${redirectCheck.reason})`);
-        return { url, error: `Redirect target is not allowed: ${redirectCheck.reason}` };
-      }
+    if (blocked) {
+      logger.debug(`[urlContext] blocked unsafe URL: ${target} (${blocked})`);
+      return { url, error: blocked };
     }
     if (!res.ok) {
       logger.debug(`[urlContext] non-2xx ${res.status} for ${url}`);
@@ -42,7 +33,7 @@ async function fetchPageText(url, maxChars = 4000) {
     const contentType = res.headers.get("content-type") || "";
     if (!contentType.toLowerCase().includes("text/html")) {
       logger.debug(`[urlContext] non-HTML content-type (${contentType}) for ${url}`);
-      return { url, error: `Unsupported content-type: ${contentType || "unknown"}` };
+      return { url, error: `Unsupported content-type: ${contentType || "unknown"}`, contentType: contentType.split(";")[0].trim().toLowerCase() };
     }
 
     const buf = Buffer.from(await res.arrayBuffer());

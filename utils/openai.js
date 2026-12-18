@@ -53,6 +53,11 @@ const llm = require("./llm");
 const personas = require("./personas");
 const kbProposals = require("./kbProposals");
 const messageArchive = require("./messageArchive");
+const { hydrateVoiceNote } = require("./voiceNotes");
+const { madeBy, madePictureText } = require("./pictureMemory");
+const { collectImages, buildImagesBlock, repliedPictureNote } = require("./channelImages");
+const { loadReply, nearestFirst, buildReplyBlock } = require("./replyContext");
+const { isArchiveOptedOut, optedOutCached } = require("./incognito");
 const { isArchivable } = require("./jobs/backfillHandlers");
 const { assembleSystemPrompt, assembleTurnContext, formatAgeBucket, buildChannelContentBlock, TURN_CONTEXT_LEGEND_BLOCK } = require("./openai-system-prompts");
 const { chatWithSchema, parseAndValidate } = require("./schemas");
@@ -101,7 +106,8 @@ function collectCitations(toolName, toolResult, citationStore) {
   if (toolName === "search_history") {
     for (const r of toolResult.results) {
       if (r.result_index != null && r.message_id) {
-        citationStore.msg.set(r.result_index, r.message_id);
+        const elsewhere = r.channel?.match(/\d+/)?.[0];
+        citationStore.msg.set(r.result_index, elsewhere ? `${elsewhere}/${r.message_id}` : r.message_id);
       }
     }
   } else if (toolName === "lookup_kb") {
@@ -119,10 +125,12 @@ function applyCitations(text, citationStore, guildId, channelId) {
   const seenKb = new Set();
   return text.replace(/\[\[cite:(msg|kb):([^\]]+)\]\]/g, (match, type, ref) => {
     if (type === "msg") {
-      const idx = parseInt(ref, 10);
+      const cited = ref.trim();
+      const idx = [...citationStore.msg].find(([, where]) => where.split("/").pop() === cited)?.[0] ?? parseInt(cited, 10);
       if (isNaN(idx) || !citationStore.msg.has(idx) || seenMsg.has(idx)) return "";
       seenMsg.add(idx);
-      return `([jump](https://discord.com/channels/${guildId}/${channelId}/${citationStore.msg.get(idx)}))`;
+      const where = citationStore.msg.get(idx);
+      return `([jump](https://discord.com/channels/${guildId}/${where.includes("/") ? where : `${channelId}/${where}`}))`;
     }
     if (type === "kb") {
       const slug = ref.trim();
@@ -568,7 +576,7 @@ function shouldCritique(text, toolResults) {
 // Last resort before a canned line: when a turn ends with nothing to say and a
 // tool failed, ask for a short explanation of the failure rather than leaving
 // the user staring at silence. Deliberately cheap — no tools, tight token cap.
-async function explainToolFailure(originalMessages, failures, speakerName) {
+async function explainToolFailure(originalMessages, failures, speakerName, fallback) {
   if (!Array.isArray(failures) || failures.length === 0) return null;
   const summary = failures
     .map(f => `- ${f.tool}: ${f.result?.error || "failed"}${f.result?.retryable ? " (retryable)" : ""}`)
@@ -592,6 +600,7 @@ async function explainToolFailure(originalMessages, failures, speakerName) {
       timeoutMs: 30_000,
       label: "tool-failure-explain",
       variant: "tool_failure",
+      fallback,
     });
     const text = res.result?.content?.trim();
     if (text) return text;
@@ -744,8 +753,13 @@ const NOW_SEARCH_REMINDER = "Your training data predates this, so this season, r
 function buildToolBlock({ webSearch }) {
   const lines = [
     "[Tools] Use your tools silently whenever the user's request matches one. Never mention tools or functions by name unless the user asks about your capabilities.",
-    "- generate_image: you CANNOT produce images yourself, so always call it. Never claim you made an image without calling it. The result is attached to your reply automatically. Never type \"[Attached: image file]\", markup, or any placeholder for it.",
-    "- search_history: call at most once per turn with a single comprehensive query, then synthesize from the results. Do NOT retry with re-phrasings.",
+    "- generate_image: you CANNOT produce or edit images yourself, so always call it. Never claim you made or changed an image without calling it. The result is attached to your reply automatically. Never type \"[Attached: image file]\", markup, or any placeholder for it.",
+    "- Pictures: an [Images] block lists the ones in this conversation. Work out which one the user means from what they said, who shared or asked for it, and what is being discussed. One attached to their message or replied to comes first, then the one they have been talking about or having you change, then the newest. Ask which one only if two fit equally well.",
+    "- Changing a picture: pass its id as generate_image's image. A follow-up like \"now make it night\" or \"bigger hat\" builds on the latest version, even when the user doesn't reply to it. If your last change came out wrong or they want it undone, change the version it was edited from instead. A request for a different picture leaves image out.",
+    "- Stop changing a picture once the user stops asking. Praise, thanks, jokes, questions about it, and new topics need no new picture, and \"it\" in a new topic means that topic. Pictures come from a small daily allowance, so never make one nobody asked for.",
+    "- view_image: never guess what a picture shows. Use it when the user brings up a picture you have not looked at, or a detail you were not told.",
+    "- Older pictures: when the user means one the [Images] block does not list (\"that cat from last month\"), find it with search_history, then use the id it returns.",
+    "- search_history: call at most once per turn with a single comprehensive query, then synthesize from the results. Do NOT retry with re-phrasings. You only see this conversation, so when someone asks what a person said, how often, or how something in the server went, look with scope \"server\" instead of saying you don't know or weren't there.",
     "- lookup_kb: if a [KnowledgeBase] block is present in this turn, answer from it directly; only call lookup_kb for a topic that block does not cover, or for an entry the block shows as a partial.",
     "- set_directive when a user tells you how to behave from now on, then confirm briefly; remove_directive when they cancel such a rule.",
     "Citations: when your reply uses a search_history result, embed [[cite:msg:N]] (N = that result's result_index) immediately after the relevant claim. When using a lookup_kb result, embed [[cite:kb:slug]] (slug from the result). Each citation token may appear at most once; duplicates are stripped.",
@@ -1048,7 +1062,7 @@ async function runImmediateClassifier(text, scope) {
       { role: "system", content: sys },
       { role: "user", content: text },
     ],
-    max_tokens: 200,
+    max_tokens: CLASSIFIER_MAX_TOKENS,
     temperature: 0,
     timeoutMs: 20_000,
     label: `immediate-${scope}`,
@@ -1122,7 +1136,7 @@ async function runDirectiveClassifier(text) {
       { role: "system", content: sys },
       { role: "user", content: text },
     ],
-    max_tokens: 250,
+    max_tokens: CLASSIFIER_MAX_TOKENS,
     temperature: 0,
     timeoutMs: 20_000,
     label: "immediate-directive",
@@ -1241,6 +1255,9 @@ function presentMemberIds(validMessages, message, client) {
 // exactly that much — a fetched page body is up to 4000 chars and the ring
 // would otherwise pin all of it for the entry's lifetime.
 const PERCEPTION_SUMMARY_CHARS = 200;
+const VIDEO_SUMMARY_CHARS = 1000;
+// The model's hidden reasoning counts against this, and a low cap returned nothing at all.
+const CLASSIFIER_MAX_TOKENS = 1024;
 
 function perceptionExpired(entry, now) {
   return now - entry.at >= (PERCEPTION_CACHE_TTL_MS || 3600000);
@@ -1265,7 +1282,7 @@ function recordPerception(client, channelId, entry) {
   const list = client.perceptionCache.get(channelId) || [];
   list.push({
     ...entry,
-    text: entry.text.replace(/\s+/g, " ").trim().slice(0, PERCEPTION_SUMMARY_CHARS),
+    text: entry.text.replace(/\s+/g, " ").trim().slice(0, entry.kind === "video" ? VIDEO_SUMMARY_CHARS : PERCEPTION_SUMMARY_CHARS),
     at: entry.at || now,
   });
   while (list.length > (PERCEPTION_CACHE_SIZE || 5)) list.shift();
@@ -1283,7 +1300,7 @@ function getRecentPerception(client, channelId) {
 }
 
 function formatPerceptionLine(entry) {
-  const label = entry.kind === "link" ? "shared a link" : "shared an image";
+  const label = { link: "shared a link", audio: "shared an audio clip", video: "shared a video", gif: "reacted with" }[entry.kind] || "shared an image";
   return `[user_${entry.authorId}] ${entry.authorName}: [${label}: ${entry.text}]`;
 }
 
@@ -1428,7 +1445,7 @@ async function getValidMessages(client, channel, message) {
   }));
 
   messages = messages
-    .map(m => m[1])
+    .map(m => hydrateVoiceNote(m[1]))
     .filter(m => !resetPointId || BigInt(m.id) > BigInt(resetPointId));
 
   const validMessages = [];
@@ -2024,7 +2041,7 @@ function accumulateToolCalls(existing, deltas) {
   return existing;
 }
 
-async function streamResponseToDiscord({ messages, model, temperature, variant, targetChannel, timeoutMs, formatCtx }) {
+async function streamResponseToDiscord({ messages, model, temperature, variant, fallback, targetChannel, timeoutMs, formatCtx }) {
   let placeholder;
   try {
     placeholder = await targetChannel.send("...");
@@ -2049,6 +2066,7 @@ async function streamResponseToDiscord({ messages, model, temperature, variant, 
       timeoutMs,
       label: "handleBotMessage",
       variant,
+      fallback,
     });
 
     for await (const chunk of stream) {
@@ -2158,6 +2176,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
     let sys_variant = "default";
     let usr_prompt = "";
     let replyBlock = "";
+    let images = [];
     // Name/emoji → token maps for the post-response repair pass. Populated during
     // prompt assembly below and read by both the streamed and non-streamed sends.
     const formatCtx = { memberIndex: new Map(), emojiIndex: new Map() };
@@ -2175,8 +2194,10 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
       let kbContextBlock = "";
       let topicBlock = "";
       let turnModeBlock = "";
-      const cueTokens = buildCueTokens(message.content, cueSlice(extraContext));
-      const isReply = message.type === 19;
+      const perceptions = getRecentPerception(client, targetChannel.id);
+      const reply = await loadReply(message, targetChannel, { perceptions });
+      const repliedText = cueSlice(reply?.replied?.content);
+      const cueTokens = buildCueTokens(message.content, cueSlice(extraContext), repliedText);
       const isMentioned = message.mentions.has(client.user);
       const currentSpeaker = message.member.displayName;
 
@@ -2412,20 +2433,6 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         const block = buildMultiUserFactsBlock(message.author.id, participantIds, perUserFacts, nameOf, cueTokens);
         if (block) userFactsBlock = block;
       }
-      // A reply used to replace history entirely, so alternating reply and
-      // non-reply turns swapped between two unrelated payloads and missed the
-      // cache both ways. The quote is turn context now; history is unconditional.
-      if (isReply && message.reference?.messageId) {
-        try {
-          const msgReference = await targetChannel.messages.fetch(message.reference.messageId);
-          const target = message.mentions.repliedUser === client.user
-            ? "you"
-            : message.mentions.repliedUser?.displayName ?? "someone";
-          replyBlock = `[ReplyTo target="${target}"]\n${msgReference.content}`;
-        } catch (err) {
-          logger.warn(`[Reply] Failed to fetch referenced message: ${err.message}`);
-        }
-      }
       {
         // getValidMessages already applied the anchored window; re-slicing here
         // would reintroduce the per-turn slide it exists to prevent.
@@ -2435,7 +2442,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         const oldestTimestamp = effectiveHistory.length > 0
           ? effectiveHistory[effectiveHistory.length - 1].createdTimestamp
           : 0;
-        const pastPerception = getRecentPerception(client, targetChannel.id)
+        const pastPerception = perceptions
           .filter(p => p.messageId !== message.id && p.at >= oldestTimestamp)
           .sort((a, b) => a.at - b.at);
         let perceptionCursor = 0;
@@ -2486,19 +2493,28 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
           }
         }
       }
+      images = collectImages(message, targetChannel, { client, perceptions, replied: reply?.replied, nearby: reply ? nearestFirst(reply) : [] });
+      if (reply) {
+        // validMessages runs newest first.
+        const historyStart = validMessages[validMessages.length - 1]?.id ?? null;
+        const block = buildReplyBlock(reply, { message, botId: client.user.id, images, perceptions, historyStart });
+        replyBlock = [block, repliedPictureNote(images)].filter(Boolean).join("\n");
+      }
       if (extraContext) {
         perceptionBlock = "[Perception Capabilities]\n" +
           "- You have full vision: you can directly see any image a user shares.\n" +
           "- You have link-reading ability: you can directly read the content of any URL a user shares.\n" +
+          "- You can hear voice notes and audio clips. A user line marked [voice note] is what they said out loud, so answer it as speech and never mention a transcript.\n" +
+          "- You can see GIFs and stickers, including the whole animation.\n" +
+          "- You can watch YouTube links, uploaded video clips and direct links to video files, with sound.\n" +
           "- The [Perception] block below represents what you are currently seeing or reading firsthand. Treat it as your own direct sensory input, not as a description prepared for you.\n" +
           "- Never say \"based on the description\", \"from what I can see in the text\", \"according to the summary\", \"I was given a description\", or anything that implies you only have a text representation. Never mention that you cannot truly see or that something was described to you.\n" +
           "- React to images and linked pages naturally, as if you opened them yourself — comment on visual details, tone, colors, page content, etc., with confidence.\n" +
-          "- Only if the [Perception] block explicitly says VISION UNAVAILABLE or LINK UNAVAILABLE should you admit you couldn't see/read it; in that case, follow the instructions inside that block." +
-          "- If VISION UNAVAILABLE or LINK UNAVAILABLE is mentioned in the [Perception] block, do NOT tell the user WHY it is unavailable.";
+          "- Only if the [Perception] block explicitly says VISION UNAVAILABLE, VIDEO UNAVAILABLE, AUDIO UNAVAILABLE or LINK UNAVAILABLE should you admit you couldn't see/hear/read it; in that case, follow the instructions inside that block. Give the reason in plain words, and when it resets if the block says so, but never quote error text, status codes, or service names.";
       }
 
       if (KB_PREFLIGHT_ENABLED && message.guild) {
-        const cueText = [message.content, cueSlice(extraContext)].filter(Boolean).join("\n");
+        const cueText = [message.content, cueSlice(extraContext), repliedText].filter(Boolean).join("\n");
         const matches = kbPreflight.findRelevant(message.guild.id, cueText, KB_PREFLIGHT_MAX_ENTRIES);
         if (matches.length > 0) {
           kbContextBlock = kbPreflight.buildKbContextBlock(matches);
@@ -2568,6 +2584,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         kbContextBlock: kbContextBlock || undefined,
         perceptionBlock: perceptionBlock || undefined,
         perceptionPayload: extraContext ? `[Perception]\n${extraContext}` : undefined,
+        imagesBlock: buildImagesBlock(images) || undefined,
         turnModeBlock: turnModeBlock || undefined,
         replyBlock: replyBlock || undefined,
         nowBlock,
@@ -2657,10 +2674,12 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
     let streamedMessageId = null;
     let toolCallDepth = 0;
     const MAX_TOOL_DEPTH = LOW_BUDGET_MODE ? 2 : 5;
+    // Google's terms bar explicit content, so age-restricted channels never reach Gemini chat.
+    const fallback = !isNsfwChannel(targetChannel) && !isNsfwChannel(message.channel);
     // targetChannel, not message.channel: handleBotMessage can be pointed at a
     // different channel via the channelId argument, and a directive written to
     // the message's own channel would never be read back.
-    const toolCtx = { client, targetChannel, pendingAttachments: [], pendingToolCalls: [], queryCache: new Map(), toolCounts: new Map() };
+    const toolCtx = { client, targetChannel, images, pendingAttachments: [], pendingToolCalls: [], queryCache: new Map(), toolCounts: new Map() };
     const citationStore = { msg: new Map(), kb: new Set(preflightKbSlugs) };
     const toolResultsAccumulator = [];
 
@@ -2671,10 +2690,10 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
 
       // Streaming attempt: only on the first call of a turn sequence and
       // only when no file attachments are pending (Discord edits cannot add files).
-      const tryStream = STREAMING_ENABLED && !LOW_BUDGET_MODE && toolCtx.pendingAttachments.length === 0 && toolCallDepth === 0;
+      const tryStream = STREAMING_ENABLED && !LOW_BUDGET_MODE && !llm.isChatFallbackActive() && toolCtx.pendingAttachments.length === 0 && toolCallDepth === 0;
       if (tryStream) {
         const streamRes = await streamResponseToDiscord({
-          messages, model: CONVO_MODEL, temperature: 0.9, variant: sys_variant,
+          messages, model: CONVO_MODEL, temperature: 0.9, variant: sys_variant, fallback,
           targetChannel, timeoutMs: 120_000, formatCtx,
         });
         if (streamRes.streamed) {
@@ -2732,6 +2751,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         timeoutMs: 120_000,
         label: "handleBotMessage",
         variant: sys_variant,
+        fallback,
       });
 
       const choice = completion.raw?.data?.choices?.[0];
@@ -2821,7 +2841,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         break;
       }
 
-      logger.debug(`Generated Deepseek response: \x1b[31m${response}`);
+      logger.debug(`Generated response (${completion.raw?.data?.model ?? CONVO_MODEL}): \x1b[31m${response}`);
       logger.debug(
         `Prompt tokens: ${completion.usage?.prompt_tokens ?? 0} ` +
         `(HIT: ${completion.usage?.prompt_cache_hit_tokens ?? completion.usage?.prompt_tokens_hit_tokens ?? 0} | MISS: ${completion.usage?.prompt_cache_miss_tokens ?? completion.usage?.prompt_tokens_missed_tokens ?? 0}) ` +
@@ -2843,6 +2863,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         timeoutMs: 120_000,
         label: "handleBotMessage-synthesis",
         variant: sys_variant,
+        fallback,
       });
       const synthesisChoice = synthesisCompletion.raw?.data?.choices?.[0];
       const synthesisContent = synthesisChoice?.message?.content?.trim()
@@ -2883,7 +2904,7 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
     const toolFailures = toolResultsAccumulator.filter(r => isReportableFailure(r.result));
     if (!response && !streamedMessageId && toolFailures.length > 0) {
       logger.warn(`[ToolFailure] Turn produced no reply after ${toolFailures.length} tool failure(s): ${toolFailures.map(f => `${f.tool}=${f.result.error_code || "unknown"}`).join(", ")}`);
-      response = await explainToolFailure(messages, toolFailures, message?.member?.displayName);
+      response = await explainToolFailure(messages, toolFailures, message?.member?.displayName, fallback);
       if (!response) {
         const worst = toolFailures[toolFailures.length - 1];
         response = describeToolFailure(worst.result.error_code, worst.tool);
@@ -2996,6 +3017,15 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
         }
         logger.debug(`[ToolCallHistory] Stored ${toolCtx.pendingToolCalls.length} tool call(s) for message(s) ${sentMessageIds.join(", ")}`);
       }
+      const made = madeBy(toolCtx.pendingToolCalls);
+      if (made.length > 0 && sentMessageIds.length > 0) {
+        archivePicture(message.channelId, {
+          messageId: sentMessageIds[sentMessageIds.length - 1],
+          ownerId: message.author.id,
+          authorId: client.user.id,
+          content: madePictureText(made, images),
+        }).catch(err => logger.error(`[Archive] Could not store a made picture: ${err.message}`));
+      }
     } finally {
       typing = false;
     }
@@ -3100,20 +3130,8 @@ async function handleBotMessage(client, message, customPrompt = null, channelId 
   }
 }
 
-// Read-only on purpose: getUserChatbotData would write a partial row for every historical author.
-async function isArchiveOptedOut(userId, channelId) {
-  const chatbot = await usersDb.get(`${userId}.chatbot`);
-  if (!chatbot) return false;
-  const channels = Array.isArray(chatbot.incognitoChannels) ? chatbot.incognitoChannels : [];
-  return Boolean(chatbot.incognitoMode) || channels.includes(channelId);
-}
-
-async function optedOutCached(cache, userId, channelId) {
-  if (!cache.has(userId)) cache.set(userId, await isArchiveOptedOut(userId, channelId));
-  return cache.get(userId);
-}
-
 async function archiveHistoryMessage(channelId, msg, seenAuthors = new Map()) {
+  hydrateVoiceNote(msg);
   if (!isArchivable(msg, { oocPrefix: OOC_PREFIX, bannedRoleId: BANNED_ROLE })) return false;
   if (await optedOutCached(seenAuthors, msg.author.id, channelId)) return false;
   return Boolean(messageArchive.insertChunk({
@@ -3126,9 +3144,24 @@ async function archiveHistoryMessage(channelId, msg, seenAuthors = new Map()) {
   }));
 }
 
+function enqueueEmbeds(channelId, chunkIds) {
+  require("./jobs").enqueue({
+    kind: "message_embed",
+    payload: { channelId, chunkIds },
+    run_at: Date.now(),
+    max_attempts: EMBED_JOB_MAX_ATTEMPTS,
+  });
+}
+
+// ownerId is whose privacy setting applies: for a picture the bot made, the person who asked for it.
+async function archivePicture(channelId, { messageId, ownerId, authorId = ownerId, content, createdAt = Date.now() }) {
+  if (await isArchiveOptedOut(ownerId, channelId)) return;
+  const id = messageArchive.insertPicture({ channelId, messageId, authorId, content, createdAt });
+  if (id) enqueueEmbeds(channelId, [id]);
+}
+
 async function archiveMessages(channelId, messages) {
   if (!messages || messages.length === 0) return;
-  const jobs = require("./jobs");
   const insertedIds = [];
   const optedOut = new Map();
   for (const msg of messages) {
@@ -3145,12 +3178,7 @@ async function archiveMessages(channelId, messages) {
     if (id) insertedIds.push(id);
   }
   if (insertedIds.length > 0) {
-    jobs.enqueue({
-      kind: "message_embed",
-      payload: { channelId, chunkIds: insertedIds },
-      run_at: Date.now(),
-      max_attempts: EMBED_JOB_MAX_ATTEMPTS,
-    });
+    enqueueEmbeds(channelId, insertedIds);
     logger.log(`[Archive] Inserted ${insertedIds.length} chunks for ${channelId}, enqueued embedding job.`);
   }
 }
@@ -3164,7 +3192,7 @@ const updateChannelContext = updateThreadContext;
 module.exports = {
   handleBotMessage,
   buildToolBlock, buildChatbotChannelBlock, IDENTITY_RULES_BLOCK, DISCORD_FORMATTING_BLOCK, TURN_MODE_AMBIENT, NOW_SEARCH_REMINDER,
-  archiveHistoryMessage, isArchiveOptedOut,
+  archiveHistoryMessage, archivePicture, isArchiveOptedOut, applyCitations,
   updateThreadContext, addNewThreadContext, getThreadContext,
   deleteThreadContext, getValidMessages, summarizeMessages, generateFacts,
   getChannelContext, addChannelContext, deleteChannelContext, updateChannelContext,

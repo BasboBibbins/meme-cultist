@@ -3,6 +3,7 @@ const { OWNER_ID } = require("../../config.js");
 const explanations = require("../../utils/explanations");
 const logger = require("../../utils/logger");
 const { buildInfoEmbed } = require("../../utils/embeds");
+const { formatExplanation } = require("../../utils/helpText");
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -74,7 +75,7 @@ module.exports = {
         const embed = buildInfoEmbed(
           interaction.user,
           interaction.client,
-          `**Explanation:** ${explanation.description}\n\n${explanation.rules ? `**Rules:** ${explanation.rules}\n\n` : ""}${explanation.example ? `**Example:** ${explanation.example}\n\n` : ""}${explanation.note ? `**Note:** ${explanation.note}\n\n` : ""}`
+          formatExplanation(explanation)
         ).setAuthor({ name: explanation.name, iconURL: interaction.client.user.displayAvatarURL({ dynamic: true }) });
         if (explanation.limits) embed.addFields({ name: "Limits", value: explanation.limits, inline: true });
         if (explanation.cooldown) embed.addFields({ name: "Cooldown", value: explanation.cooldown, inline: true });

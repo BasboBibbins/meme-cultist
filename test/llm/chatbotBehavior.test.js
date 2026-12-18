@@ -115,6 +115,7 @@ async function runTurn(deps, testCase) {
       tool_choice: step === MAX_STEPS - 1 ? "none" : "auto",
       timeoutMs: 120_000,
       label: "eval_chatbot_behavior",
+      fallback: testCase.channel !== "nsfw",
     });
     const message = completion.raw?.data?.choices?.[0]?.message;
     if (!message) throw new Error("No choice in the model response.");
@@ -145,10 +146,12 @@ function loadDeps() {
     channelContentBlock: buildChannelContentBlock({ nsfwChannel, nsfwRoomId: NSFW_ROOM, webSearch: true }),
   });
   const systemPrompts = { regular: systemPromptFor(false), nsfw: systemPromptFor(true) };
-  const turnContext = (text) => assembleTurnContext({
+  const turnContext = (text, { imagesBlock, replyBlock, speaker: [name, number] = ["Sam", 100] } = {}) => assembleTurnContext({
+    imagesBlock,
     turnModeBlock: TURN_MODE_AMBIENT,
-    nowBlock: `[Now] Current time: 2026-09-30 12:40 UTC.\n${NOW_SEARCH_REMINDER}\nYou are currently speaking to Sam.`,
-    userLine: `${SPEAKER}: ${text}`,
+    replyBlock,
+    nowBlock: `[Now] Current time: 2026-09-30 12:40 UTC.\n${NOW_SEARCH_REMINDER}\nYou are currently speaking to ${name}.`,
+    userLine: `[user_${number}] ${name}: ${text}`,
   });
   return { llm, CONVO_MODEL, TOOLS, systemPrompts, turnContext };
 }
@@ -183,7 +186,7 @@ async function run() {
   return { passed, failed };
 }
 
-module.exports = { run, endsWithQuestion };
+module.exports = { run, endsWithQuestion, loadDeps };
 
 if (require.main === module) {
   (async () => {
